@@ -1465,11 +1465,11 @@ impl LegendaryCore {
                 continue;
             }
 
-            let game = self.lgd.get_game_meta(app_name);
+            let game_opt = self.lgd.get_game_meta(app_name);
             let mut asset_updated = false;
             let mut sidecar_updated = false;
             let mut achievements_updated = false;
-            if let Some(game) = game.as_ref() {
+            if let Some(game) = game_opt.as_ref() {
                 asset_updated = app_assets.iter().any(|(platform_key, asset)| {
                     game.app_version(platform_key) != Some(asset.build_version.as_str())
                 });
@@ -1484,12 +1484,18 @@ impl LegendaryCore {
                         .as_ref()
                         .map_or(true, |sidecar| sidecar.rev != windows_asset.sidecar_rev);
                 achievements_updated = game.achievements.is_none() || asset_updated;
-                games.insert(app_name.clone(), game.clone());
+            }
+            // core.py:565: refresh when metadata is missing, forced, or stale.
+            // `metadata_missing` is captured before the move below so the map
+            // insert can transfer ownership instead of deep-cloning each game's
+            // catalog metadata (memory: one resident copy per game, not two).
+            let metadata_missing = game_opt.is_none();
+            if let Some(game) = game_opt {
+                games.insert(app_name.clone(), game);
             }
 
-            // core.py:565: refresh when metadata is missing, forced, or stale
             let should_fetch = update_assets
-                && (game.is_none()
+                && (metadata_missing
                     || force_refresh
                     || asset_updated
                     || sidecar_updated
@@ -1545,9 +1551,8 @@ impl LegendaryCore {
                 continue;
             }
 
-            let mut game = games.get(app_name).cloned();
             // retry if metadata is still missing or threaded loading wasn't used
-            if game.is_none() || still_needs_update.contains(app_name) {
+            if !games.contains_key(app_name) || still_needs_update.contains(app_name) {
                 if use_threads {
                     warn!("Fetching metadata for {} failed, retrying", app_name);
                 }
@@ -1562,9 +1567,11 @@ impl LegendaryCore {
                         &mut still_needs_update,
                     )?;
                 }
-                game = games.get(app_name).cloned();
             }
-            let game = match game {
+            // Move the game out of the map instead of cloning it: nothing reads
+            // `games` after this loop (update_aliases/_prune_metadata work off
+            // the metadata files), so the returned lists hold the only copy.
+            let game = match games.remove(app_name) {
                 Some(game) => game,
                 None => {
                     return Err(anyhow!(

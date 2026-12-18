@@ -20,7 +20,6 @@
 //!   current directory can be joined.
 //! - All read/write failures are logged and default values returned,
 //!   mirroring Python's try/except default-return behaviour.
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -71,13 +70,6 @@ pub struct LGDLFS {
     _achievements: Option<Value>,
     /// Cached assets (assets.json), keyed by platform.
     _assets: Option<HashMap<String, Vec<GameAsset>>>,
-    /// Game metadata keyed by app name (metadata/*.json), loaded LAZILY:
-    /// entries are parsed from disk on first access and cached here. The
-    /// Python original parsed every metadata file eagerly at startup (~55 MB
-    /// JSON resident on every command); the lazy cache keeps targeted commands
-    /// (list-installed, status, update checks) an order of magnitude lighter
-    /// with identical output.
-    _game_metadata: RefCell<HashMap<String, Value>>,
     /// Cached update check info (version.json).
     _update_info: Option<Value>,
     /// Cached Overlay update check info (overlay_version.json).
@@ -191,9 +183,7 @@ impl LGDLFS {
         // try loading installed games
         let _installed = read_json_logged(installed_path.clone(), "Loading installed games");
 
-        // Game metadata is loaded lazily per game (see _game_metadata doc):
-        // an empty cache here; get_game_meta parses + caches on first access.
-        let _game_metadata = RefCell::new(HashMap::new());
+        // Game metadata is read on demand and never cached (see get_game_meta).
 
         // load auto-aliases if enabled
         let mut aliases = HashMap::new();
@@ -219,7 +209,6 @@ impl LGDLFS {
             _entitlements: None,
             _achievements: None,
             _assets: None,
-            _game_metadata,
             _update_info: None,
             _overlay_update_info: None,
             _overlay_install_info: None,
@@ -385,21 +374,26 @@ impl LGDLFS {
         Ok(())
     }
 
+    /// Read a game's metadata and return it as a `Game`, WITHOUT caching the
+    /// parsed value tree (read-and-discard).
+    ///
+    /// Memory: the Python original (and this port's earlier revisions) kept
+    /// every catalog entry resident for the process lifetime (~270 MB for a
+    /// full metadata DB), which dominated whole-library commands like `list`.
+    /// The metadata files are small (~28 KB each) and any one command touches
+    /// a given game only a few times, so parsing on demand and dropping the
+    /// tree immediately is cheaper than caching: peak memory becomes
+    /// transient-only, output is identical, and there is no shared mutable
+    /// state (safe across threads by construction).
     pub fn get_game_meta(&self, app_name: &str) -> Option<Game> {
-        if let Some(data) = self._game_metadata.borrow().get(app_name) {
-            return Some(Game::from_json(data));
-        }
-        // Lazy load: parse the game's metadata file on first access, then cache.
         let meta_file = self.path.join("metadata").join(format!("{app_name}.json"));
         let data = read_json_logged(meta_file, &format!("Loading game meta file {app_name}"))?;
-        let game = Game::from_json(&data);
-        self._game_metadata.borrow_mut().insert(app_name.to_string(), data);
-        Some(game)
+        Some(Game::from_json(&data))
     }
 
     /// App names present in the metadata DB: file stems of metadata/*.json
     /// (the naming set_game_meta writes). Directory-backed, so listing costs
-    /// no parsing — pairs with lazy get_game_meta.
+    /// no parsing — pairs with on-demand get_game_meta.
     fn metadata_app_names(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         if let Ok(entries) = fs::read_dir(self.path.join("metadata")) {
@@ -417,22 +411,19 @@ impl LGDLFS {
     }
 
     pub fn set_game_meta(&mut self, app_name: &str, meta: &Game) -> Result<()> {
+        // The file write IS the store: get_game_meta reads on demand, so no
+        // in-memory cache needs updating.
         let json_meta = serde_json::to_value(meta)?;
-        self._game_metadata.borrow_mut().insert(app_name.to_string(), json_meta.clone());
         write_json_file(&self.path.join("metadata").join(format!("{app_name}.json")), &json_meta)
     }
 
     pub fn delete_game_meta(&mut self, app_name: &str) -> Result<()> {
+        // The metadata DB is the files themselves (no cache to consult).
         let meta_file = self.path.join("metadata").join(format!("{app_name}.json"));
-        let in_cache = self._game_metadata.borrow().contains_key(app_name);
-        if !in_cache && !meta_file.try_exists().unwrap_or(false) {
+        if !meta_file.try_exists().unwrap_or(false) {
             return Err(Error::UnknownGame(app_name.to_string()));
         }
-        self._game_metadata.borrow_mut().remove(app_name);
-        let meta_file = self.path.join("metadata").join(format!("{app_name}.json"));
-        if meta_file.try_exists().unwrap_or(false) {
-            fs::remove_file(&meta_file)?;
-        }
+        fs::remove_file(&meta_file)?;
         Ok(())
     }
 
@@ -828,4 +819,85 @@ fn now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Isolated LGDLFS over a temp directory (via LEGENDARY_CONFIG_PATH),
+    /// verifying the file-as-store metadata semantics of the read-and-discard
+    /// design: get reads on demand (no cache), missing games yield None, name
+    /// listing is directory-backed, set writes through (visible to a fresh
+    /// LGDLFS), and delete removes the file (second delete errors).
+    #[test]
+    fn game_metadata_file_store_roundtrip() {
+        // Workspace-local temp (the sandbox denies child-process writes
+        // outside the workspace; CARGO_MANIFEST_DIR is the package root).
+        let temp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("lgndry-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        std::env::set_var("LEGENDARY_CONFIG_PATH", &temp);
+        let result = (|| -> Result<()> {
+            fs::create_dir_all(&temp)?;
+            let mut lgd = LGDLFS::new(None)?;
+
+            // Pre-seed a metadata file on disk; get_game_meta must read it.
+            let meta = serde_json::json!({
+                "app_name": "TestGame",
+                "namespace": "ns",
+                "catalog_item_id": "ci",
+                "build_version": "1.0",
+                "platform": "Windows",
+                "metadata": { "customAttributes": { "FolderName": "TestGame" } },
+                "sidecar_rev": 0
+            });
+            write_json_file(&temp.join("metadata").join("TestGame.json"), &meta)?;
+
+            let game = lgd.get_game_meta("TestGame").expect("TestGame meta");
+            assert_eq!(game.app_name, "TestGame");
+            assert_eq!(
+                game.metadata
+                    .get("customAttributes")
+                    .and_then(|c| c.get("FolderName"))
+                    .and_then(|f| f.as_str()),
+                Some("TestGame")
+            );
+            // Missing game: None, no panic, no side effects.
+            assert!(lgd.get_game_meta("NoSuchGame").is_none());
+
+            // Directory-backed name listing.
+            let names = lgd.get_game_app_names();
+            assert!(names.contains(&"TestGame".to_string()));
+
+            // set_game_meta writes through to the file; a fresh LGDLFS (no
+            // shared state) must see the update.
+            let updated = serde_json::json!({
+                "app_name": "TestGame",
+                "namespace": "ns",
+                "catalog_item_id": "ci",
+                "metadata": { "marker": "v2" },
+                "sidecar_rev": 0
+            });
+            let game_updated = Game::from_json(&updated);
+            lgd.set_game_meta("TestGame", &game_updated)?;
+            let mut fresh = LGDLFS::new(None)?;
+            let reread = fresh.get_game_meta("TestGame").expect("reread");
+            assert_eq!(
+                reread.metadata.get("marker").and_then(|m| m.as_str()),
+                Some("v2")
+            );
+
+            // delete_game_meta removes the file; deleting again errors.
+            fresh.delete_game_meta("TestGame")?;
+            assert!(!temp.join("metadata").join("TestGame.json").exists());
+            assert!(fresh.get_game_meta("TestGame").is_none());
+            assert!(fresh.delete_game_meta("TestGame").is_err());
+            Ok(())
+        })();
+        std::env::remove_var("LEGENDARY_CONFIG_PATH");
+        let _ = fs::remove_dir_all(&temp);
+        result.expect("metadata file-store roundtrip");
+    }
 }
