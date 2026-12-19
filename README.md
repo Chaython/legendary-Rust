@@ -1,18 +1,15 @@
-# Legendary
+# Legendary (Rust)
 ## A free and open-source Epic Games Launcher alternative
 ![Logo](https://repository-images.githubusercontent.com/249938026/80b18f80-96c7-11ea-9183-0a8c96e7cada)
-
-[![Discord](https://discordapp.com/api/guilds/695233346627698689/widget.png?style=shield)](https://legendary.gl/discord) [![Twitter Follow](https://img.shields.io/twitter/follow/legendary_gl?label=Follow%20us%20for%20updates%21&style=social)](https://twitter.com/legendary_gl)
 
 Legendary is an open-source game launcher that can download and install games from the Epic Games platform on Linux, macOS, and Windows.
 Its name as a tongue-in-cheek play on tiers of [item rarity in many MMORPGs](https://wow.gamepedia.com/Quality).
 
-Please read the the [config file](#config-file) and [cli usage](#usage) sections before creating an issue to avoid invalid reports.
+This repository is a Rust port of [legendary](https://github.com/legendary-gl/legendary), intended as an in-place replacement for the Python implementation with compatible commands, configuration files, and wrapper-facing JSON output.
 
-If you run into any issues [ask for help on our Discord](https://legendary.gl/discord) or [create an issue on GitHub](https://github.com/derrod/legendary/issues/new/choose) so we can fix it!
+Please read the [config file](#config-file) and [cli usage](#usage) sections before creating an issue to avoid invalid reports.
 
-Finally, if you wish to support the project, please consider [buying me a coffee on Ko-Fi](https://ko-fi.com/derrod).
-Alternatively, if you've been considering picking up a copy of CrossOver you can use my [affiliate link](https://www.codeweavers.com/?ad=892) and discount code `LEGENDARY15` in their store.
+If you run into any issues, please [create an issue on GitHub](https://github.com/Chaython/legendary-Rust/issues).
 
 **Note:** Legendary is currently a CLI (command-line interface) application without a graphical user interface,
 it has to be run from a terminal (e.g. PowerShell)
@@ -35,56 +32,52 @@ it has to be run from a terminal (e.g. PowerShell)
 - Linux, Windows (8.1+), or macOS (12.0+)
   + 32-bit operating systems are not supported
 - To build from source: a Rust stable toolchain (rustup + cargo, edition 2021)
-- To run a prebuilt binary: nothing else — the binary is statically linked
+- To run a prebuilt binary: no additional runtime or Python installation required
 
 **Note:** Running Windows applications on Linux or macOS requires [Wine](https://www.winehq.org/).
 
 ## How to run/install
 
-### Prebuilt Standalone Binary (Windows, macOS, and Linux)
+### Prebuilt Standalone Binaries (Windows, macOS, and Linux)
 
-Download the `legendary` or `legendary.exe` binary from [the latest release](https://github.com/derrod/legendary/releases/latest)
-and move it to somewhere in your `$PATH`/`%PATH%`. Don't forget to `chmod +x` it on Linux/macOS.
+Download the asset for your platform from [the latest release](https://github.com/Chaython/legendary-Rust/releases/latest):
+
+- Windows x64: `legendary_windows_x64.exe`
+- Windows arm64: `legendary_windows_arm64.exe`
+- Linux x64: `legendary_linux_x64`
+- Linux arm64: `legendary_linux_arm64`
+- macOS x64: `legendary_macOS_x64`
+- macOS arm64: `legendary_macOS_arm64`
+
+Rename the downloaded file to `legendary.exe` on Windows or `legendary` on Linux/macOS, place it somewhere in your `%PATH%`/`$PATH`, and run `chmod +x legendary` on Linux/macOS.
 
 The binaries are built with Cargo and run standalone without any Python installation.
+
+A rolling prerelease build from the latest `master` commit is also available at [the continuous release](https://github.com/Chaython/legendary-Rust/releases/tag/continuous).
 
 ### From source (any platform)
 
 Prerequisites: [Rust](https://www.rust-lang.org/tools/install) (stable toolchain, includes Cargo).
 
 ```bash
-git clone https://github.com/derrod/legendary.git
-cd legendary
-cargo build --release
+git clone https://github.com/Chaython/legendary-Rust.git
+cd legendary-Rust
+cargo build --release --locked
 ```
 
-The binary lands in `target/release/legendary` (Windows: `target\release\legendary.exe`).
+The binary is written to `target/release/legendary` (Windows: `target\release\legendary.exe`).
 To install it onto your `PATH`:
 
 ```bash
-cargo install --path .
+cargo install --path . --locked
 ```
-
-### Package Manager (Linux)
-
-Several distros already have packages available, check out the [Available Linux Packages](https://github.com/derrod/legendary/wiki/Available-Linux-Packages) wiki page for details.
-
-Currently this includes
-[Arch](https://github.com/derrod/legendary/wiki/Available-Linux-Packages#arch-aur),
-[Fedora](https://github.com/derrod/legendary/wiki/Available-Linux-Packages#fedora),
-[openSUSE](https://github.com/derrod/legendary/wiki/Available-Linux-Packages#opensuse), and
-[Gentoo](https://github.com/derrod/legendary/wiki/Available-Linux-Packages#gentoo)
-but more will be available in the future.
-
-Note that these packages are maintained by third parties and may lag behind this Rust rewrite;
-building from source (above) always gives you the latest.
 
 ### Development / testing
 
 ```bash
-cargo build        # debug build
-cargo test --lib   # unit tests
-cargo clippy       # lint
+cargo build --locked                    # debug build
+cargo test --lib --locked               # unit tests
+cargo clippy --all-targets --locked     # lint
 ```
 
 ## Quickstart
