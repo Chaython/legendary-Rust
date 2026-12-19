@@ -8,11 +8,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [
-          'windows-2025', 'windows-11-arm',
-          'macos-15-intel', 'macos-15',
-          'ubuntu-latest'
-        ]
+        include:
+          - os: windows-2025
+            asset: legendary_windows_x64.exe
+          - os: windows-11-arm
+            asset: legendary_windows_arm64.exe
+          - os: macos-15-intel
+            asset: legendary_macOS_x64
+          - os: macos-15
+            asset: legendary_macOS_arm64
+          - os: ubuntu-latest
+            asset: legendary_linux_x64
+          - os: ubuntu-24.04-arm
+            asset: legendary_linux_arm64
       fail-fast: false
 
     steps:
@@ -35,8 +43,22 @@ jobs:
       # tighten once they are cleaned up.
       run: cargo clippy --all-targets --locked
 
+    - name: Stage release binary (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path dist | Out-Null
+        Copy-Item -Path "target/release/legendary.exe" -Destination "dist/${{ matrix.asset }}"
+
+    - name: Stage release binary (Unix)
+      if: runner.os != 'Windows'
+      run: |
+        mkdir -p dist
+        cp "target/release/legendary" "dist/${{ matrix.asset }}"
+
     - name: Upload binary
       uses: actions/upload-artifact@v4
       with:
-        name: legendary-${{ matrix.os }}
-        path: target/release/legendary*
+        name: legendary-${{ matrix.asset }}
+        path: dist/${{ matrix.asset }}
+        if-no-files-found: error

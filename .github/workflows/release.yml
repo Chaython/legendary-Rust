@@ -2,14 +2,24 @@ name: Release
 
 on:
   push:
-    tags: [ '*.*.*' ]
+    branches:
+      - master
+    tags:
+      - '*.*.*'
+  workflow_dispatch:
+
+# Serialize publications for each ref so an older build cannot overwrite a
+# newer continuous release.
+concurrency:
+  group: legendary-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     uses: ./.github/workflows/build-base.yml
 
   # The Python release published to PyPI; the Rust port attaches release
-  # binaries to the GitHub release instead (crates.io publishing is skipped —
+  # binaries to the GitHub release instead (crates.io publishing is skipped -
   # the `legendary` crate name is taken upstream).
   release:
     needs: build
@@ -17,14 +27,87 @@ jobs:
     permissions:
       contents: write
     steps:
-    - uses: actions/download-artifact@v4
+    - name: Download binaries
+      uses: actions/download-artifact@v4
       with:
         pattern: legendary-*
+        path: dist
         merge-multiple: true
 
-    - name: Create GitHub release
+    - name: Verify release binaries
+      run: |
+        set -euo pipefail
+        expected=(
+          legendary_linux_arm64
+          legendary_linux_x64
+          legendary_macOS_arm64
+          legendary_macOS_x64
+          legendary_windows_arm64.exe
+          legendary_windows_x64.exe
+        )
+        for name in "${expected[@]}"; do
+          test -s "dist/$name" || { echo "Missing release binary: $name" >&2; exit 1; }
+        done
+        ls -lh dist
+
+    - name: Check out continuous tag target
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      uses: actions/checkout@v6
+
+    - name: Check continuous build freshness
+      id: freshness
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      run: |
+        set -euo pipefail
+        current_head="$(git ls-remote origin "refs/heads/${GITHUB_REF_NAME}" | cut -f1)"
+        if [ "$current_head" != "$GITHUB_SHA" ]; then
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          echo "Skipping stale continuous build for ${GITHUB_SHA}; ${GITHUB_REF_NAME} is now ${current_head}."
+        else
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Move continuous tag
+      if: ${{ !startsWith(github.ref, 'refs/tags/') && steps.freshness.outputs.publish == 'true' }}
+      run: |
+        git tag -f continuous "$GITHUB_SHA"
+        git push --force origin "refs/tags/continuous:refs/tags/continuous"
+
+    - name: Publish versioned release
+      if: ${{ startsWith(github.ref, 'refs/tags/') }}
       uses: softprops/action-gh-release@v2
       with:
+        generate_release_notes: true
+        make_latest: true
+        overwrite_files: true
+        fail_on_unmatched_files: true
         files: |
-          legendary
-          legendary.exe
+          dist/legendary_linux_arm64
+          dist/legendary_linux_x64
+          dist/legendary_macOS_arm64
+          dist/legendary_macOS_x64
+          dist/legendary_windows_arm64.exe
+          dist/legendary_windows_x64.exe
+
+    - name: Publish continuous release
+      if: ${{ !startsWith(github.ref, 'refs/tags/') && steps.freshness.outputs.publish == 'true' }}
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: continuous
+        name: Continuous
+        body: |
+          Automated continuous build from `${{ github.ref_name }}` at `${{ github.sha }}`.
+
+          Source commit: https://github.com/${{ github.repository }}/commit/${{ github.sha }}
+          Build run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        prerelease: true
+        make_latest: false
+        overwrite_files: true
+        fail_on_unmatched_files: true
+        files: |
+          dist/legendary_linux_arm64
+          dist/legendary_linux_x64
+          dist/legendary_macOS_arm64
+          dist/legendary_macOS_x64
+          dist/legendary_windows_arm64.exe
+          dist/legendary_windows_x64.exe
