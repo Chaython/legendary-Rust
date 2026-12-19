@@ -51,12 +51,12 @@ pub struct GameAsset {
     pub catalog_item_id: String,
     pub label_name: String,
     pub namespace: String,
-    // NOTE: no `metadata` field here — the EGS asset payload's per-asset
-    // `metadata` sub-object is never read by any legendary code path (verified
-    // by grep AND by the compiler after removal). Keeping it meant parsing and
-    // cloning a multi-MB catalog blob per asset on every `get_asset` call —
-    // the dominant transient spike of `list-installed`. assets.json keeps the
-    // key (serde ignores unknown fields); nothing reads it.
+    /// Per-asset catalog metadata. Never read inside legendary, but part of
+    /// the `list --json` / assets.json output contract: Python's GameAsset
+    /// carries `metadata` and serializes it, and wrappers (WMT) read asset
+    /// entries and assets.json directly. Removal was memory-neutral, so the
+    /// field stays for compatibility.
+    pub metadata: serde_json::Value,
     pub sidecar_rev: i64,
 }
 
@@ -69,6 +69,7 @@ impl Default for GameAsset {
             catalog_item_id: String::new(),
             label_name: String::new(),
             namespace: String::new(),
+            metadata: serde_json::Value::Object(serde_json::Map::new()),
             sidecar_rev: 0,
         }
     }
@@ -83,6 +84,10 @@ impl GameAsset {
             catalog_item_id: as_str(value, "catalogItemId"),
             label_name: as_str(value, "labelName"),
             namespace: as_str(value, "namespace"),
+            metadata: value
+                .get("metadata")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())),
             sidecar_rev: value.get("sidecarRvn").and_then(|v| v.as_i64()).unwrap_or(0),
         }
     }
@@ -95,6 +100,10 @@ impl GameAsset {
             catalog_item_id: as_str(value, "catalog_item_id"),
             label_name: as_str(value, "label_name"),
             namespace: as_str(value, "namespace"),
+            metadata: value
+                .get("metadata")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())),
             sidecar_rev: value.get("sidecar_rev").and_then(|v| v.as_i64()).unwrap_or(0),
         }
     }
