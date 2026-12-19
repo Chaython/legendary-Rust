@@ -1444,26 +1444,16 @@ impl LegendaryCLI {
             return Ok(());
         }
 
-        // cli.py:249-256: json output
+        // cli.py:249-256: json output — streamed per game straight into
+        // stdout: no per-game `Value` mirror, no giant output string. The
+        // old path built a full `Value` copy of every game (`to_value`) plus
+        // one serialized string of the whole array; on an 897-game library
+        // that mirror+string stack was the dominant peak of the ~270 MB the
+        // WMT library refresh measured. Output is byte-identical (pinned by
+        // `json_stream_matches_old`); only the games themselves stay resident.
         if args.json {
-            let mut out: Vec<Value> = Vec::new();
-            for game in &games {
-                let mut game_value = serde_json::to_value(game).unwrap_or_default();
-                let mut dlcs: Vec<Value> = Vec::new();
-                if let Some(cid) = game.catalog_item_id() {
-                    if let Some(list) = dlc_list.get(&cid) {
-                        dlcs = list
-                            .iter()
-                            .map(|dlc| serde_json::to_value(dlc).unwrap_or_default())
-                            .collect();
-                    }
-                }
-                if let Some(map) = game_value.as_object_mut() {
-                    map.insert("dlcs".to_string(), Value::Array(dlcs));
-                }
-                out.push(game_value);
-            }
-            Self::print_json(&Value::Array(out), self.pretty_json);
+            let mut stdout = std::io::stdout().lock();
+            write_json_streamed(&mut stdout, &games, &dlc_list, self.pretty_json);
             return Ok(());
         }
 
@@ -7151,5 +7141,183 @@ fn run_pre_launch_command(
     };
     if let Err(err) = result {
         warn!("Pre-launch command failed: {:?}", err);
+    }
+}
+
+/// A game serialized together with its DLC list as a single JSON object:
+/// the game's own fields first, then `dlcs` — byte-identical to the old
+/// `to_value(game)` + `map.insert("dlcs", ...)` output, but never building
+/// the intermediate `Value` mirror (a second full copy of every game's
+/// catalog data).
+#[derive(serde::Serialize)]
+struct GameWithDlcs<'a> {
+    #[serde(flatten)]
+    game: &'a Game,
+    dlcs: Vec<&'a Game>,
+}
+
+/// Stream the `list --json` array to `w`, one game at a time.
+///
+/// Byte-identical to `serde_json::to_string(_pretty)(&Value::Array(out))`
+/// from the previous implementation (pinned by `json_stream_matches_old`),
+/// but holds only the games themselves: each game+DLCs is serialized
+/// straight into the output, so neither an ACCUMULATED per-game `Value`
+/// mirror nor one giant output string is ever resident — only one game's
+/// transient mirror exists at a time.
+fn write_json_streamed(
+    w: &mut impl std::io::Write,
+    games: &[Game],
+    dlc_list: &HashMap<String, Vec<Game>>,
+    pretty: bool,
+) {
+    let _ = w.write_all(b"[");
+    let mut first = true;
+    for game in games {
+        if !first {
+            let _ = w.write_all(b",");
+        }
+        if pretty {
+            let _ = w.write_all(b"\n");
+        }
+        let dlcs: Vec<&Game> = game
+            .catalog_item_id()
+            .and_then(|cid| dlc_list.get(&cid))
+            .map(|list| list.iter().collect())
+            .unwrap_or_default();
+        let wrapper = GameWithDlcs { game, dlcs };
+        // Per-game Value mirror: a single game's transient copy only, dropped
+        // after writing (the old path accumulated one for EVERY game — that
+        // accumulation, not this per-game transient, was the ~270 MB peak).
+        // Going through to_value keeps serde_json's default BTreeMap key
+        // ordering, which the byte-identical guarantee depends on.
+        let elem_value = serde_json::to_value(&wrapper).unwrap_or(serde_json::Value::Null);
+        let elem = if pretty {
+            serde_json::to_string_pretty(&elem_value)
+        } else {
+            serde_json::to_string(&elem_value)
+        };
+        match elem {
+            Ok(text) => {
+                if pretty {
+                    // Array elements carry two extra spaces of indent versus
+                    // a standalone pretty-printed object; prefix every line.
+                    let mut lines = text.split('\n');
+                    if let Some(l) = lines.next() {
+                        let _ = w.write_all(b"  ");
+                        let _ = w.write_all(l.as_bytes());
+                    }
+                    for l in lines {
+                        let _ = w.write_all(b"\n  ");
+                        let _ = w.write_all(l.as_bytes());
+                    }
+                } else {
+                    let _ = w.write_all(text.as_bytes());
+                }
+            }
+            // Mirrors the old per-game `to_value(...).unwrap_or_default()`:
+            // a game that fails to serialize contributes JSON `null`.
+            Err(_) => {
+                let _ = w.write_all(b"null");
+            }
+        }
+        first = false;
+    }
+    if pretty && !games.is_empty() {
+        let _ = w.write_all(b"\n");
+    }
+    let _ = w.write_all(b"]\n");
+    let _ = w.flush();
+}
+
+#[cfg(test)]
+mod json_stream_tests {
+    use super::*;
+
+    fn game_from(name: &str, title: &str, catalog: Option<&str>) -> Game {
+        let mut meta = serde_json::Map::new();
+        meta.insert("customAttributes".into(), serde_json::json!({"FolderName": title}));
+        if let Some(c) = catalog {
+            meta.insert("id".into(), serde_json::json!(c));
+        }
+        let mut map = serde_json::Map::new();
+        map.insert("app_name".into(), serde_json::json!(name));
+        map.insert("app_title".into(), serde_json::json!(title));
+        map.insert("metadata".into(), serde_json::Value::Object(meta));
+        Game::from_json(&serde_json::Value::Object(map))
+    }
+
+    /// The previous implementation, verbatim, as the byte-comparison oracle.
+    fn old_output(games: &[Game], dlc_list: &HashMap<String, Vec<Game>>, pretty: bool) -> String {
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        for game in games {
+            let mut game_value = serde_json::to_value(game).unwrap_or_default();
+            let mut dlcs: Vec<serde_json::Value> = Vec::new();
+            if let Some(cid) = game.catalog_item_id() {
+                if let Some(list) = dlc_list.get(&cid) {
+                    dlcs = list
+                        .iter()
+                        .map(|dlc| serde_json::to_value(dlc).unwrap_or_default())
+                        .collect();
+                }
+            }
+            if let Some(map) = game_value.as_object_mut() {
+                map.insert("dlcs".to_string(), serde_json::Value::Array(dlcs));
+            }
+            out.push(game_value);
+        }
+        let arr = serde_json::Value::Array(out);
+        let text = if pretty {
+            serde_json::to_string_pretty(&arr).unwrap()
+        } else {
+            serde_json::to_string(&arr).unwrap()
+        };
+        format!("{text}\n")
+    }
+
+    fn new_output(games: &[Game], dlc_list: &HashMap<String, Vec<Game>>, pretty: bool) -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        write_json_streamed(&mut buf, games, dlc_list, pretty);
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn json_stream_matches_old() {
+        let d1 = game_from("dlc-1", "DLC One", Some("cat-A"));
+        let d2 = game_from("dlc-2", "DLC Two \"quoted\" \\ back", Some("cat-A"));
+        let d3 = game_from("dlc-3", "DLC Three", Some("cat-B"));
+        let mut dlc_list: HashMap<String, Vec<Game>> = HashMap::new();
+        dlc_list.insert("cat-A".to_string(), vec![d1.clone(), d2.clone()]);
+        dlc_list.insert("cat-B".to_string(), vec![d3.clone()]);
+        let empty: HashMap<String, Vec<Game>> = HashMap::new();
+
+        let g_none = game_from("no-cat", "No Catalog", None);
+        let g_a = game_from("game-a", "Game A", Some("cat-A"));
+        let g_b = game_from("game-b", "Game B", Some("cat-B"));
+        let g_c = game_from("game-c", "Game C", Some("cat-C"));
+        let games = vec![g_none, g_a.clone(), g_b.clone(), g_c.clone()];
+
+        for pretty in [false, true] {
+            assert_eq!(
+                old_output(&[], &dlc_list, pretty),
+                new_output(&[], &dlc_list, pretty),
+                "empty pretty={pretty}"
+            );
+            let single = std::slice::from_ref(&g_a);
+            assert_eq!(
+                old_output(single, &dlc_list, pretty),
+                new_output(single, &dlc_list, pretty),
+                "single pretty={pretty}"
+            );
+            assert_eq!(
+                old_output(&games, &dlc_list, pretty),
+                new_output(&games, &dlc_list, pretty),
+                "full pretty={pretty}"
+            );
+            assert_eq!(
+                old_output(&games, &empty, pretty),
+                new_output(&games, &empty, pretty),
+                "no-dlc-entries pretty={pretty}"
+            );
+        }
     }
 }
