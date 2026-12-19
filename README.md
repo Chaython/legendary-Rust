@@ -5,7 +5,7 @@
 Legendary is an open-source game launcher that can download and install games from the Epic Games platform on Linux, macOS, and Windows.
 Its name as a tongue-in-cheek play on tiers of [item rarity in many MMORPGs](https://wow.gamepedia.com/Quality).
 
-This repository is a Rust port of [legendary](https://github.com/legendary-gl/legendary), intended as an in-place replacement for the Python implementation with compatible commands, configuration files, and wrapper-facing JSON output.
+This repository is a Rust port of [legendary](https://github.com/legendary-gl/legendary), intended as an in-place replacement for the Python implementation with compatible commands, configuration files, and wrapper-facing JSON output. For example, [Windows Maintenance Tool](https://github.com/Chaython/Windows-Maintenance-Tool) is a general package updater with Legendary library support that can use this binary as a drop-in replacement.
 
 Please read the [config file](#config-file) and [cli usage](#usage) sections before creating an issue to avoid invalid reports.
 
@@ -26,6 +26,31 @@ it has to be run from a terminal (e.g. PowerShell)
 **Planned:**
  - Simple GUI for managing/launching games
  - Lots and lots of bug fixes, optimizations, and refactoring...
+
+## Rust port vs Python Legendary
+
+This project is a native Rust port of Legendary 0.21.1, not a wrapper around the Python code. The goal is an in-place replacement: the same CLI commands, configuration file formats, and wrapper-facing JSON structure, without requiring a Python runtime.
+
+The JSON output is schema-compatible rather than guaranteed byte-for-byte identical to Python. For example, Python escapes non-ASCII characters as `\uXXXX`, while Rust emits UTF-8 directly. Existing tools such as [Windows Maintenance Tool](https://github.com/Chaython/Windows-Maintenance-Tool) can consume the same fields and configuration files as the Python version.
+
+### Benchmark
+
+Measured with the actual upstream Python 0.21.1 Windows x64 release (`legendary_windows_x64.exe`) and the Rust 0.21.1 Windows x64 release, using separate copies of the same local Legendary configuration (2,020 metadata files and 2,779 entitlement entries) and the same command:
+
+```text
+legendary --api-timeout 30 list --json
+```
+
+| Metric | Python 0.21.1 | Rust 0.21.1 | Difference |
+| --- | ---: | ---: | ---: |
+| Windows x64 executable | 17,654,404 bytes (16.84 MiB) | 6,758,400 bytes (6.45 MiB) | ~62% smaller |
+| Peak RAM (main process) | 305.1 MiB | 94.9 MiB | ~69% lower |
+| Peak RAM (combined process tree) | 316.9 MiB | ~95 MiB | ~70% lower |
+| Run result | exit 0 | exit 0 | |
+
+The Python release is a PyInstaller bundle and peaked at 316.9 MiB across its process tree (305.1 MiB in the main process). Both runs completed successfully. Python produced 40,008,595 bytes of JSON vs 37,926,873 bytes from Rust on this run, primarily due to the Unicode-escaping difference while representing the same data.
+
+The Rust port reduces memory further for large libraries by storing game metadata and achievement definitions as compact JSON text instead of retaining full parsed value trees, streaming `list --json` per game, and avoiding deep clones while assembling the library list.
 
 ## Requirements
 
