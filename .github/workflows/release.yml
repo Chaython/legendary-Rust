@@ -27,6 +27,12 @@ jobs:
     permissions:
       contents: write
     steps:
+    # Checkout must run before downloading artifacts: actions/checkout cleans
+    # the workspace, which would otherwise remove dist/.
+    - name: Check out continuous tag target
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      uses: actions/checkout@v6
+
     - name: Download binaries
       uses: actions/download-artifact@v4
       with:
@@ -49,10 +55,6 @@ jobs:
           test -s "dist/$name" || { echo "Missing release binary: $name" >&2; exit 1; }
         done
         ls -lh dist
-
-    - name: Check out continuous tag target
-      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: actions/checkout@v6
 
     - name: Check continuous build freshness
       id: freshness
