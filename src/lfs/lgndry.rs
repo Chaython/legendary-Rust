@@ -721,7 +721,8 @@ impl LGDLFS {
             if game.is_dlc() {
                 continue;
             }
-            let game_folder: Option<&str> = game.metadata
+            let metadata = game.metadata.value();
+            let game_folder: Option<&str> = metadata
                 .get("customAttributes")
                 .and_then(Value::as_object)
                 .and_then(|o| o.get("FolderName"))
@@ -857,13 +858,16 @@ mod tests {
 
             let game = lgd.get_game_meta("TestGame").expect("TestGame meta");
             assert_eq!(game.app_name, "TestGame");
-            assert_eq!(
-                game.metadata
-                    .get("customAttributes")
-                    .and_then(|c| c.get("FolderName"))
-                    .and_then(|f| f.as_str()),
-                Some("TestGame")
-            );
+            {
+                let metadata = game.metadata.value();
+                assert_eq!(
+                    metadata
+                        .get("customAttributes")
+                        .and_then(|c| c.get("FolderName"))
+                        .and_then(|f| f.as_str()),
+                    Some("TestGame")
+                );
+            }
             // Missing game: None, no panic, no side effects.
             assert!(lgd.get_game_meta("NoSuchGame").is_none());
 
@@ -884,10 +888,10 @@ mod tests {
             lgd.set_game_meta("TestGame", &game_updated)?;
             let mut fresh = LGDLFS::new(None)?;
             let reread = fresh.get_game_meta("TestGame").expect("reread");
-            assert_eq!(
-                reread.metadata.get("marker").and_then(|m| m.as_str()),
-                Some("v2")
-            );
+            {
+                let metadata = reread.metadata.value();
+                assert_eq!(metadata.get("marker").and_then(|m| m.as_str()), Some("v2"));
+            }
 
             // delete_game_meta removes the file; deleting again errors.
             fresh.delete_game_meta("TestGame")?;

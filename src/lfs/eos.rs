@@ -23,7 +23,7 @@ use log::debug;
 use log::error;
 use serde_json::json;
 
-use crate::models::game::Game;
+use crate::models::game::{Game, Metadata};
 
 /// Registry key holding the EOS overlay path.
 pub const EOS_OVERLAY_KEY: &str = r#"SOFTWARE\Epic Games\EOS"#;
@@ -43,10 +43,10 @@ pub fn eos_overlay_app() -> Game {
     app_title: "Epic Online Services Overlay".to_string(),
     asset_infos: HashMap::new(),
     base_urls: Vec::new(),
-    metadata: json!({
+    metadata: Metadata::from_value(&json!({
         "namespace": "302e5ede476149b1bc3e4fe6ae45e50e",
         "id": "cc15684f44d849e89e9bf4cec0508b68",
-    }),
+    })),
     sidecar: None,
     achievements: None,
     }
@@ -60,10 +60,10 @@ pub fn eos_happ() -> Game {
     app_title: "Epic Online Services Helper (EOSH)".to_string(),
     asset_infos: HashMap::new(),
     base_urls: Vec::new(),
-    metadata: json!({
+    metadata: Metadata::from_value(&json!({
         "namespace": "302e5ede476149b1bc3e4fe6ae45e50e",
         "id": "1108a9c0af47438da91331753b22ea21",
-    }),
+    })),
     sidecar: None,
     achievements: None,
     }

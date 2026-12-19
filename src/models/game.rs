@@ -9,12 +9,97 @@
 //! * SaveGameStatus/VerifyResult are serialized by serde as variant names
 //!   (strings); Python's Enum carries integer values (0..=3). Use
 //!   status as i32 / result as i32 when the numeric value is needed.
-//! * Achievements sub-structures (achievement sets, platinum rarity,
-//!   individual achievements) are kept as raw serde_json::Value, mirroring
-//!   Python storing the parsed JSON sub-dicts verbatim.
+//! * Achievements sub-structures (achievement sets, platinum rarity)
+//!   are kept as raw serde_json::Value and the potentially large individual
+//!   achievements list as compact RawJson text, mirroring Python storing the
+//!   parsed JSON sub-dicts verbatim while avoiding per-achievement Value trees.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// A JSON value stored as compact JSON text instead of a parsed
+/// `serde_json::Value` tree.
+///
+/// The Python build keeps catalog dicts at roughly 2.8x their JSON size;
+/// serde_json `Value` trees cost ~4.5x (BTreeMap nodes, per-string buffers,
+/// 32-byte Value enum). Holding parsed trees for every game and DLC made
+/// `list` cost ~250 MB for ~55 MB of metadata files. Keeping the canonical
+/// compact JSON instead makes resident data ~1x JSON size, which is less
+/// than Python, while still serializing byte-identically: `from_json`
+/// stores `serde_json::to_string(&Value)` (already sorted keys) and
+/// `Serialize` parses the single value back only for the game currently
+/// being emitted/saved. Callers that need to inspect fields call
+/// [`RawJson::value`] for a transient tree.
+#[derive(Debug, Clone)]
+pub struct RawJson {
+    raw: Box<str>,
+}
+
+impl Default for RawJson {
+    fn default() -> Self {
+        Self {
+            raw: "{}".to_string().into_boxed_str(),
+        }
+    }
+}
+
+impl RawJson {
+    pub fn from_value(value: &serde_json::Value) -> Self {
+        let text = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+        Self {
+            raw: text.into_boxed_str(),
+        }
+    }
+
+    /// Empty JSON array (used for optional list fields).
+    pub fn empty_array() -> Self {
+        Self {
+            raw: "[]".to_string().into_boxed_str(),
+        }
+    }
+
+    /// Parse the stored JSON into a transient `Value`. Callers must not keep
+    /// the returned tree around for whole-library iteration (that would
+    /// reintroduce the per-game Value-tree residency this type avoids).
+    pub fn value(&self) -> serde_json::Value {
+        serde_json::from_str(&self.raw).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Raw compact JSON text (for inspection/tests).
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+}
+
+impl From<serde_json::Value> for RawJson {
+    fn from(value: serde_json::Value) -> Self {
+        Self::from_value(&value)
+    }
+}
+
+impl Serialize for RawJson {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value: serde_json::Value =
+            serde_json::from_str(&self.raw).map_err(serde::ser::Error::custom)?;
+        value.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_value(&value))
+    }
+}
+
+/// Alias used for `Game.metadata`.
+pub type Metadata = RawJson;
 
 fn as_str(value: &serde_json::Value, key: &str) -> String {
     value
@@ -43,7 +128,7 @@ fn bool_true(value: &serde_json::Value, key: &str) -> bool {
 }
 
 /// App asset data.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameAsset {
     pub app_name: String,
     pub asset_id: String,
@@ -136,7 +221,9 @@ pub struct Achievements {
     pub total_product_xp: i64,
     pub achievement_sets: Vec<serde_json::Value>,
     pub platinum_rarity: serde_json::Value,
-    pub achievements: Vec<serde_json::Value>,
+    /// Achievement definitions (19.8 MB of the 55 MB metadata DB) kept as
+    /// compact JSON text; parsed only by `get_achievements`.
+    pub achievements: RawJson,
 }
 
 impl Achievements {
@@ -159,11 +246,10 @@ impl Achievements {
                 .get("platinumRarity")
                 .cloned()
                 .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())),
-            achievements: record
-                .get("achievements")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().cloned().collect())
-                .unwrap_or_default(),
+            achievements: match record.get("achievements") {
+                Some(value) if value.is_array() => RawJson::from_value(value),
+                _ => RawJson::empty_array(),
+            },
         }
     }
 
@@ -181,11 +267,10 @@ impl Achievements {
                 .get("platinum_rarity")
                 .cloned()
                 .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())),
-            achievements: value
-                .get("achievements")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().cloned().collect())
-                .unwrap_or_default(),
+            achievements: match value.get("achievements") {
+                Some(value) if value.is_array() => RawJson::from_value(value),
+                _ => RawJson::empty_array(),
+            },
         }
     }
 }
@@ -197,7 +282,7 @@ pub struct Game {
     pub app_title: String,
     pub asset_infos: HashMap<String, GameAsset>,
     pub base_urls: Vec<String>,
-    pub metadata: serde_json::Value,
+    pub metadata: Metadata,
     pub sidecar: Option<Sidecar>,
     pub achievements: Option<Achievements>,
 }
@@ -208,9 +293,8 @@ impl Game {
     }
 
     pub fn is_dlc(&self) -> bool {
-        self.metadata
-            .is_object()
-            && self.metadata.get("mainGameItem").is_some()
+        let metadata = self.metadata.value();
+        metadata.is_object() && metadata.get("mainGameItem").is_some()
     }
 
     pub fn is_ubisoft_game(&self) -> bool {
@@ -228,7 +312,8 @@ impl Game {
     }
 
     pub fn third_party_store(&self) -> Option<String> {
-        let custom_attributes = self.metadata.get("customAttributes")?.as_object()?;
+        let metadata = self.metadata.value();
+        let custom_attributes = metadata.get("customAttributes")?.as_object()?;
         let get_value = |key: &str| {
             custom_attributes
                 .get(key)
@@ -244,7 +329,8 @@ impl Game {
     }
 
     pub fn partner_link_type(&self) -> Option<String> {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("customAttributes")?
             .as_object()?
             .get("partnerLinkType")?
@@ -254,7 +340,8 @@ impl Game {
     }
 
     pub fn partner_link_id(&self) -> Option<String> {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("customAttributes")?
             .as_object()?
             .get("partnerLinkId")?
@@ -264,21 +351,24 @@ impl Game {
     }
 
     pub fn supports_cloud_saves(&self) -> bool {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("customAttributes")
             .and_then(|v| v.get("CloudSaveFolder"))
             .map_or(false, |v| !v.is_null())
     }
 
     pub fn supports_mac_cloud_saves(&self) -> bool {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("customAttributes")
             .and_then(|v| v.get("CloudSaveFolder_MAC"))
             .map_or(false, |v| !v.is_null())
     }
 
     pub fn additional_command_line(&self) -> Option<String> {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("customAttributes")?
             .as_object()?
             .get("AdditionalCommandLine")?
@@ -288,7 +378,8 @@ impl Game {
     }
 
     pub fn is_launchable_addon(&self) -> bool {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("categories")
             .and_then(|v| v.as_array())
             .map(|arr| arr.iter().any(|m| m.get("path").and_then(|v| v.as_str()) == Some("addons/launchable")))
@@ -296,11 +387,13 @@ impl Game {
     }
 
     pub fn catalog_item_id(&self) -> Option<String> {
-        self.metadata.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
+        let metadata = self.metadata.value();
+        metadata.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
     }
 
     pub fn namespace(&self) -> Option<String> {
-        self.metadata
+        let metadata = self.metadata.value();
+        metadata
             .get("namespace")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
@@ -309,8 +402,8 @@ impl Game {
     pub fn from_json(value: &serde_json::Value) -> Self {
         let metadata = value
             .get("metadata")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+            .map(Metadata::from_value)
+            .unwrap_or_default();
         let mut asset_infos = HashMap::new();
         if let Some(infos) = value.get("asset_infos").and_then(|v| v.as_object()) {
             for (k, v) in infos {
@@ -453,4 +546,116 @@ pub struct LaunchParameters {
     pub environment: serde_json::Value,
     pub pre_launch_command: String,
     pub pre_launch_wait: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The compact raw store must serialize back exactly like the original
+    /// `serde_json::Value` in both compact and pretty modes (including nested
+    /// objects, numbers, escapes, and non-ASCII strings).
+    #[test]
+    fn raw_json_serialization_matches_value() {
+        let source = r#"{
+            "z": [1, 2.5, -0.0, 1e300, true, null],
+            "a": {"b": "quote \" slash \\ newline \n unicode \u00e9", "arr": [{"x": 1}, {"x": 2}]},
+            "empty_obj": {},
+            "empty_arr": []
+        }"#;
+        let value: serde_json::Value = serde_json::from_str(source).unwrap();
+        let wrapped = RawJson::from_value(&value);
+        assert_eq!(wrapped.raw(), serde_json::to_string(&value).unwrap());
+        assert_eq!(
+            serde_json::to_string(&wrapped).unwrap(),
+            serde_json::to_string(&value).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_string_pretty(&wrapped).unwrap(),
+            serde_json::to_string_pretty(&value).unwrap()
+        );
+        assert_eq!(wrapped.value(), value);
+    }
+
+    /// Game metadata and achievement definitions are stored as compact JSON
+    /// but must deserialize/serialize to the same values as before and still
+    /// drive the metadata accessors.
+    #[test]
+    fn game_metadata_and_achievements_roundtrip() {
+        let stored = json!({
+            "app_name": "Test",
+            "app_title": "Test Game",
+            "metadata": {
+                "namespace": "ns",
+                "id": "cat",
+                "customAttributes": {
+                    "FolderName": {"value": "TestFolder"},
+                    "SafeToRunOffline": {"value": "true"}
+                },
+                "categories": [{"path": "addons/launchable"}],
+                "nested": {
+                    "z": [1, 2, {"k": "quote \" slash \\ unicode \u{00e9}"}],
+                    "a": null
+                }
+            },
+            "achievements": {
+                "namespace": "ns",
+                "total_achievements": 2,
+                "total_product_xp": 100,
+                "achievement_sets": [{"id": "set"}],
+                "platinum_rarity": {"percent": 1.5},
+                "achievements": [
+                    {"achievement": {"name": "Ach 1"}, "rarity": {"percent": 12.5}},
+                    {"achievement": {"name": "Ach 2 \"q\""}, "rarity": {"percent": 0.1}}
+                ]
+            }
+        });
+        let game = Game::from_json(&stored);
+        let meta_value = stored["metadata"].clone();
+        let ach_value = stored["achievements"]["achievements"].clone();
+
+        assert_eq!(game.metadata.value(), meta_value);
+        assert_eq!(
+            game.metadata.raw(),
+            serde_json::to_string(&meta_value).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_string(&game.metadata).unwrap(),
+            serde_json::to_string(&meta_value).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_string_pretty(&game.metadata).unwrap(),
+            serde_json::to_string_pretty(&meta_value).unwrap()
+        );
+
+        let achievements = game.achievements.as_ref().expect("achievements");
+        assert_eq!(achievements.achievements.value(), ach_value);
+        assert_eq!(
+            achievements.achievements.raw(),
+            serde_json::to_string(&ach_value).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_string_pretty(&achievements.achievements).unwrap(),
+            serde_json::to_string_pretty(&ach_value).unwrap()
+        );
+
+        let game_value = serde_json::to_value(&game).unwrap();
+        assert_eq!(game_value["metadata"], meta_value);
+        assert_eq!(
+            game_value["achievements"]["achievements"],
+            ach_value
+        );
+        assert_eq!(game.catalog_item_id().as_deref(), Some("cat"));
+        assert_eq!(game.namespace().as_deref(), Some("ns"));
+        assert!(game.is_launchable_addon());
+        assert!(!game.is_dlc());
+
+        // Missing metadata keeps the old default `{}` and empty achievement
+        // definitions keep the old default `[]`.
+        let minimal = Game::from_json(&json!({"app_name": "Minimal", "app_title": "Minimal"}));
+        assert_eq!(minimal.metadata.raw(), "{}");
+        assert_eq!(minimal.metadata.value(), json!({}));
+        assert!(minimal.achievements.is_none());
+    }
 }

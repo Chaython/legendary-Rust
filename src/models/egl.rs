@@ -152,16 +152,18 @@ impl EGLManifest {
             launch_command: igame.launch_parameters.clone(),
             executable: igame.executable.clone(),
             main_game_appname: game.app_name.clone(),
-            app_folder_name: game
-                .metadata
-                .get("customAttributes")
-                .and_then(|v| v.as_object())
-                .and_then(|v| v.get("FolderName"))
-                .and_then(|v| v.as_object())
-                .and_then(|v| v.get("value"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            app_folder_name: {
+                let metadata = game.metadata.value();
+                metadata
+                    .get("customAttributes")
+                    .and_then(|v| v.as_object())
+                    .and_then(|v| v.get("FolderName"))
+                    .and_then(|v| v.as_object())
+                    .and_then(|v| v.get("value"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            },
             manifest_location: format!("{}/.egstore", igame.install_path),
             ownership_token: igame.requires_ot,
             staging_location: format!("{}/.egstore/bps", igame.install_path),

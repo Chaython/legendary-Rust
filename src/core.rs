@@ -17,7 +17,7 @@ use crate::lfs::wine_helpers::{case_insensitive_path_search, get_shell_folders, 
 use crate::models::chunk::Chunk;
 use crate::models::config::LGDConf;
 use crate::models::egl::EGLManifest;
-use crate::models::game::{Achievements, Game, GameAsset, InstalledGame, LaunchParameters, SaveGameFile, SaveGameStatus, Sidecar};
+use crate::models::game::{Achievements, Game, GameAsset, InstalledGame, LaunchParameters, Metadata, SaveGameFile, SaveGameStatus, Sidecar};
 use crate::models::manifest::{Manifest, ManifestComparison};
 use crate::models::json_manifest::JSONManifest;
 use crate::models::downloading::{AnalysisResult, ConditionCheckResult};
@@ -883,7 +883,12 @@ impl LegendaryCore {
     pub fn get_achievements(&mut self, game: &Game, update: bool) -> Result<Option<Value>> {
         // core.py:360-361: no achievement definitions
         let definitions = match game.achievements.as_ref() {
-            Some(achievements) if !achievements.achievements.is_empty() => achievements,
+            Some(achievements) => achievements,
+            _ => return Ok(None),
+        };
+        let achievement_defs = definitions.achievements.value();
+        let achievement_list: &[Value] = match achievement_defs.as_array() {
+            Some(list) if !list.is_empty() => list,
             _ => return Ok(None),
         };
 
@@ -943,7 +948,7 @@ impl LegendaryCore {
         let mut in_progress: Vec<Value> = Vec::new();
         let mut uninitiated: Vec<Value> = Vec::new();
         let mut hidden: Vec<Value> = Vec::new();
-        for item in &definitions.achievements {
+        for item in achievement_list {
             let game_ach = json_key(item, "achievement")?;
             let name = json_key(game_ach, "name")?
                 .as_str()
@@ -1198,8 +1203,7 @@ impl LegendaryCore {
         let platform = platform.unwrap_or("Windows");
         // core.py:465-466: do not save and always fetch when the platform is
         // overridden or missing from the cache
-        let cached_assets = self.lgd.assets().cloned();
-        let needs_fetch = match &cached_assets {
+        let needs_fetch = match self.lgd.assets() {
             None => true,
             Some(map) => update_assets || map.is_empty() || !map.contains_key(platform),
         };
@@ -1215,21 +1219,21 @@ impl LegendaryCore {
                 return Ok(Vec::new());
             }
 
-            // core.py:471: copy the cache or start empty (cloned so the original
-            // stays available for the change comparison below)
-            let mut assets = cached_assets.clone().unwrap_or_default();
-
             // core.py:473-478: fetch the platform's asset list
             let fetched = self.egs.get_game_assets(platform, "Live")?;
             let asset_list: Vec<GameAsset> = fetched
                 .as_array()
                 .map(|elements| elements.iter().map(GameAsset::from_egs_json).collect())
                 .unwrap_or_default();
-            assets.insert(platform.to_string(), asset_list);
 
-            // core.py:480-483: only get entitlements if there was an update
-            let assets_changed = match &cached_assets {
-                Some(old) => serde_json::to_value(old)? != serde_json::to_value(&assets)?,
+            // core.py:480-483: only get entitlements if there was an update.
+            // Comparing the fetched platform list with the cached one is
+            // equivalent to Python's full-dict comparison (insert only replaces
+            // this platform's entry) and avoids allocating two full Value
+            // mirrors of the ~2.4 MB asset DB on every list call.
+            let old_platform = self.lgd.assets().and_then(|map| map.get(platform));
+            let assets_changed = match old_platform {
+                Some(old) => old != &asset_list,
                 None => true,
             };
             let no_entitlements = self.lgd.entitlements().map_or(true, is_falsy_json);
@@ -1240,8 +1244,10 @@ impl LegendaryCore {
             }
 
             // core.py:485-487: only save (and write to disk) if there were
-            // changes
+            // changes (copy the cache only when actually writing)
             if assets_changed {
+                let mut assets = self.lgd.assets().cloned().unwrap_or_default();
+                assets.insert(platform.to_string(), asset_list);
                 self.lgd.set_assets(assets)?;
             }
         }
@@ -1436,20 +1442,23 @@ impl LegendaryCore {
             self.get_assets(update_assets, Some(fetch_platform.as_str()))?;
         }
 
-        // core.py:537-538: no asset data at all
-        let lgd_assets = match self.lgd.assets().cloned() {
-            Some(map) if !map.is_empty() => map,
-            _ => return Ok((ret, dlc)),
-        };
-
-        // core.py:540-546: index the assets by app name and platform
+        // core.py:540-546: index the assets by app name and platform.
+        // Build the index directly from the cached assets without cloning the
+        // whole asset database first (it was a second full copy for the whole
+        // remaining function).
         let mut assets: HashMap<String, HashMap<String, GameAsset>> = HashMap::new();
-        for (platform_key, asset_list) in &lgd_assets {
-            for asset in asset_list {
-                assets
-                    .entry(asset.app_name.clone())
-                    .or_default()
-                    .insert(platform_key.clone(), asset.clone());
+        {
+            let lgd_assets = match self.lgd.assets() {
+                Some(map) if !map.is_empty() => map,
+                _ => return Ok((ret, dlc)),
+            };
+            for (platform_key, asset_list) in lgd_assets {
+                for asset in asset_list {
+                    assets
+                        .entry(asset.app_name.clone())
+                        .or_default()
+                        .insert(platform_key.clone(), asset.clone());
+                }
             }
         }
 
@@ -1582,7 +1591,8 @@ impl LegendaryCore {
 
             if game.is_dlc() && app_assets.contains_key(platform) {
                 // core.py:622-623: group DLC under the main game's item id
-                let main_id = json_key(json_key(&game.metadata, "mainGameItem")?, "id")?;
+                let metadata = game.metadata.value();
+                let main_id = json_key(json_key(&metadata, "mainGameItem")?, "id")?;
                 let main_id = main_id
                     .as_str()
                     .ok_or_else(|| anyhow!("mainGameItem id is not a string"))?;
@@ -1590,8 +1600,9 @@ impl LegendaryCore {
             } else {
                 // core.py:624-625: skip mods-only entries
                 let mut has_mods = false;
+                let metadata = game.metadata.value();
                 if let Some(categories) =
-                    game.metadata.get("categories").and_then(Value::as_array)
+                    metadata.get("categories").and_then(Value::as_array)
                 {
                     for item in categories {
                         if json_key(item, "path")?.as_str() == Some("mods") {
@@ -1696,7 +1707,7 @@ impl LegendaryCore {
             app_title: title.to_string(),
             asset_infos,
             base_urls: Vec::new(),
-            metadata: eg_meta,
+            metadata: Metadata::from_value(&eg_meta),
             sidecar,
             achievements: Some(achievements),
         };
@@ -1822,7 +1833,7 @@ impl LegendaryCore {
                     app_title: title.to_string(),
                     asset_infos: HashMap::new(),
                     base_urls: Vec::new(),
-                    metadata: eg_meta,
+                    metadata: Metadata::from_value(&eg_meta),
                     sidecar: None,
                     achievements: None,
                 });
@@ -1834,10 +1845,11 @@ impl LegendaryCore {
             let Some(game) = game else {
                 continue;
             };
+            let metadata = game.metadata.value();
 
             // core.py:685-688: split into DLC and regular games
             if game.is_dlc() {
-                let main_id = json_key(json_key(&game.metadata, "mainGameItem")?, "id")?;
+                let main_id = json_key(json_key(&metadata, "mainGameItem")?, "id")?;
                 let main_id = main_id
                     .as_str()
                     .ok_or_else(|| anyhow!("mainGameItem id is not a string"))?;
@@ -1845,7 +1857,7 @@ impl LegendaryCore {
             } else {
                 let mut has_mods = false;
                 if let Some(categories) =
-                    game.metadata.get("categories").and_then(Value::as_array)
+                    metadata.get("categories").and_then(Value::as_array)
                 {
                     for item in categories {
                         if json_key(item, "path")?.as_str() == Some("mods") {
@@ -2714,8 +2726,8 @@ impl LegendaryCore {
         let game = self
             .get_game(app_name, false, Some("Windows"))?
             .ok_or_else(|| anyhow!("no metadata for game: {}", app_name))?;
-        let extra_args = game
-            .metadata
+        let metadata = game.metadata.value();
+        let extra_args = metadata
             .get("customAttributes")
             .and_then(|v| v.get("AdditionalCommandline"))
             .and_then(|v| v.get("value"))
@@ -2782,8 +2794,8 @@ impl LegendaryCore {
             .ok_or_else(|| anyhow!("no metadata for game: {}", app_name))?;
 
         // core.py:972: the GameID custom attribute overrides the app name.
-        let game_id = game
-            .metadata
+        let metadata = game.metadata.value();
+        let game_id = metadata
             .get("customAttributes")
             .and_then(|v| v.get("GameID"))
             .and_then(|v| v.get("value"))
@@ -2792,8 +2804,7 @@ impl LegendaryCore {
             .unwrap_or(app_name);
 
         // core.py:973-975
-        let extra_args = game
-            .metadata
+        let extra_args = metadata
             .get("customAttributes")
             .and_then(|v| v.get("AdditionalCommandline"))
             .and_then(|v| v.get("value"))
@@ -2894,8 +2905,8 @@ impl LegendaryCore {
         } else {
             "CloudSaveFolder"
         };
-        let save_path = game
-            .metadata
+        let metadata = game.metadata.value();
+        let save_path = metadata
             .get("customAttributes")
             .and_then(|v| v.get(save_path_attr))
             .and_then(|v| v.get("value"))
@@ -3247,7 +3258,8 @@ impl LegendaryCore {
             .ok_or_else(|| anyhow!("Game unknown!"))?;
 
         // core.py:1148-1150: cloud folder attributes.
-        let custom_attr = game.metadata.get("customAttributes");
+        let metadata = game.metadata.value();
+        let custom_attr = metadata.get("customAttributes");
         let attr_value = |value: &Value| {
             value
                 .get("value")
@@ -3427,7 +3439,8 @@ impl LegendaryCore {
                     .lgd
                     .get_game_meta(app_name)
                     .ok_or_else(|| anyhow!("Game unknown!"))?;
-                let custom_attr = game.metadata.get("customAttributes");
+                let metadata = game.metadata.value();
+                let custom_attr = metadata.get("customAttributes");
                 let attr_value = |value: &Value| {
                     value
                         .get("value")
@@ -4361,8 +4374,8 @@ impl LegendaryCore {
             if game_folder.is_empty() {
                 if game.is_dlc() {
                     if let Some(bg) = base_game {
-                        game_folder = bg
-                            .metadata
+                        let metadata = bg.metadata.value();
+                        game_folder = metadata
                             .get("customAttributes")
                             .and_then(|ca| ca.get("FolderName"))
                             .and_then(|fn_| fn_.get("value"))
@@ -4371,8 +4384,8 @@ impl LegendaryCore {
                             .to_string();
                     }
                 } else {
-                    game_folder = game
-                        .metadata
+                    let metadata = game.metadata.value();
+                    game_folder = metadata
                         .get("customAttributes")
                         .and_then(|ca| ca.get("FolderName"))
                         .and_then(|fn_| fn_.get("value"))
@@ -4584,15 +4597,14 @@ impl LegendaryCore {
         };
 
         // --- offline / OT flags (core.py:1677-1678) ---
-        let offline = game
-            .metadata
+        let game_metadata = game.metadata.value();
+        let offline = game_metadata
             .get("customAttributes")
             .and_then(|ca| ca.get("CanRunOffline"))
             .and_then(|v| v.get("value"))
             .and_then(Value::as_str)
             .unwrap_or("true");
-        let ot = game
-            .metadata
+        let ot = game_metadata
             .get("customAttributes")
             .and_then(|ca| ca.get("OwnershipToken"))
             .and_then(|v| v.get("value"))
@@ -5324,15 +5336,14 @@ impl LegendaryCore {
             None
         };
 
-        let offline = game
-            .metadata
+        let game_metadata = game.metadata.value();
+        let offline = game_metadata
             .get("customAttributes")
             .and_then(|ca| ca.get("CanRunOffline"))
             .and_then(|v| v.get("value"))
             .and_then(Value::as_str)
             .unwrap_or("true");
-        let ot = game
-            .metadata
+        let ot = game_metadata
             .get("customAttributes")
             .and_then(|ca| ca.get("OwnershipToken"))
             .and_then(|v| v.get("value"))

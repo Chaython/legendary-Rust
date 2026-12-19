@@ -53,7 +53,7 @@ use crate::lfs::crossover::{
 use crate::lfs::eos::{add_registry_entries, query_registry_entries, remove_registry_entries};
 use crate::lfs::utils::{clean_filename, validate_files};
 use crate::lfs::wine_helpers::{case_insensitive_file_search, get_shell_folders, read_registry};
-use crate::models::game::{Game, InstalledGame, SaveGameFile, SaveGameStatus, VerifyResult};
+use crate::models::game::{Game, InstalledGame, Metadata, SaveGameFile, SaveGameStatus, VerifyResult};
 use crate::models::json_manifest::JSONManifest;
 use crate::models::manifest::Manifest;
 use crate::utils::cli::{get_boolean_choice, get_int_choice, strtobool};
@@ -1631,16 +1631,18 @@ impl LegendaryCLI {
             }
             let dlc = self.core.get_game(&game.app_name, false, None)?;
             let main_app = dlc.as_ref().and_then(|game| {
-                game.metadata
+                let metadata = game.metadata.value();
+                metadata
                     .get("mainGameItem")?
                     .get("releaseInfo")?
                     .get(0)?
                     .get("appId")?
                     .as_str()
+                    .map(|app_id| app_id.to_string())
             });
             match main_app {
                 Some(main_app) => installed_dlcs
-                    .entry(main_app.to_string())
+                    .entry(main_app)
                     .or_default()
                     .push(game),
                 None => {
@@ -2268,17 +2270,20 @@ impl LegendaryCLI {
             if let Some(game) = self.core.get_game(&app_name, false, None)? {
                 if game.is_launchable_addon() {
                     // cli.py:611 raises KeyError when the chain is missing.
-                    let main_app = game
-                        .metadata
-                        .get("mainGameItem")
-                        .and_then(|item| item.get("releaseInfo"))
-                        .and_then(|release| release.get(0))
-                        .and_then(|info| info.get("appId"))
-                        .and_then(|app_id| app_id.as_str());
+                    let main_app = {
+                        let metadata = game.metadata.value();
+                        metadata
+                            .get("mainGameItem")
+                            .and_then(|item| item.get("releaseInfo"))
+                            .and_then(|release| release.get(0))
+                            .and_then(|info| info.get("appId"))
+                            .and_then(|app_id| app_id.as_str())
+                            .map(|app_id| app_id.to_string())
+                    };
                     match main_app {
                         Some(main_app) => {
                             addon_app_name = Some(app_name.clone());
-                            app_name = main_app.to_string();
+                            app_name = main_app;
                             igame = self.core.get_installed_game(&app_name, false);
                         }
                         None => {
@@ -2902,15 +2907,17 @@ impl LegendaryCLI {
         let mut base_game: Option<Game> = None;
         if game.is_dlc() {
             info!("Install candidate is DLC");
-            let base_app = game
-                .metadata
-                .get("mainGameItem")
-                .and_then(|item| item.get("releaseInfo"))
-                .and_then(|release| release.as_array())
-                .and_then(|releases| releases.first())
-                .and_then(|release| release.get("appId"))
-                .and_then(|app_id| app_id.as_str())
-                .map(|value| value.to_string());
+            let base_app = {
+                let metadata = game.metadata.value();
+                metadata
+                    .get("mainGameItem")
+                    .and_then(|item| item.get("releaseInfo"))
+                    .and_then(|release| release.as_array())
+                    .and_then(|releases| releases.first())
+                    .and_then(|release| release.get("appId"))
+                    .and_then(|app_id| app_id.as_str())
+                    .map(|value| value.to_string())
+            };
             let base_app = match base_app {
                 Some(name) => name,
                 None => {
@@ -3914,8 +3921,8 @@ impl LegendaryCLI {
 
         // cli.py:1376-1387: DLCs need their base game installed.
         if game.is_dlc() {
-            let release_info = game
-                .metadata
+            let metadata = game.metadata.value();
+            let release_info = metadata
                 .get("mainGameItem")
                 .and_then(|item| item.get("releaseInfo"))
                 .and_then(Value::as_array)
@@ -3931,8 +3938,7 @@ impl LegendaryCLI {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let main_game_title = game
-                .metadata
+            let main_game_title = metadata
                 .get("mainGameItem")
                 .and_then(|item| item.get("title"))
                 .and_then(Value::as_str)
@@ -3977,8 +3983,8 @@ impl LegendaryCLI {
             );
             if !game.is_dlc() {
                 // Check if the game folder is in the path, suggest alternative.
-                let folder = game
-                    .metadata
+                let metadata = game.metadata.value();
+                let folder = metadata
                     .get("customAttributes")
                     .and_then(|attrs| attrs.get("FolderName"))
                     .and_then(|folder_item| folder_item.get("value"))
@@ -4570,7 +4576,7 @@ impl LegendaryCLI {
                 .unwrap_or_default();
             if let (Some(namespace), Some(catalog_item_id)) = (g.namespace(), g.catalog_item_id()) {
                 let egl_meta = self.core.egs.get_game_info(&namespace, &catalog_item_id, None)?;
-                g.metadata = egl_meta.unwrap_or(Value::Null);
+                g.metadata = Metadata::from_value(&egl_meta.unwrap_or(Value::Null));
             }
             if g.asset_infos.contains_key(platform) {
                 let (data, _base_urls, preloaded, secrets) =
@@ -4583,6 +4589,9 @@ impl LegendaryCLI {
 
         // cli.py:1703-1823: game (and, when installed, installation) information
         if let Some(game) = game.as_ref() {
+            // Single game: parsing once for the info block is cheap and avoids
+            // re-parsing the metadata for each field below.
+            let game_metadata = game.metadata.value();
             // cli.py:1705-1710
             game_infos.push(InfoItem {
                 name: "App name",
@@ -4627,7 +4636,7 @@ impl LegendaryCLI {
             });
             let grant_date = entitlement
                 .and_then(|ent| ent.get("grantDate"))
-                .or_else(|| game.metadata.get("creationDate"))
+                .or_else(|| game_metadata.get("creationDate"))
                 .cloned();
             let grant_value = grant_date
                 .as_ref()
@@ -4650,7 +4659,7 @@ impl LegendaryCLI {
                 json_value: Value::Bool(cloud_saves),
             });
             let win_cloud_folder = if game.supports_cloud_saves() {
-                game.metadata
+                game_metadata
                     .get("customAttributes")
                     .and_then(|ca| ca.get("CloudSaveFolder"))
                     .and_then(|v| v.get("value"))
@@ -4669,7 +4678,7 @@ impl LegendaryCLI {
                 json_value: win_cloud_folder.map(Value::String).unwrap_or(Value::Null),
             });
             let mac_cloud_folder = if game.supports_mac_cloud_saves() {
-                game.metadata
+                game_metadata
                     .get("customAttributes")
                     .and_then(|ca| ca.get("CloudSaveFolder_MAC"))
                     .and_then(|v| v.get("value"))
@@ -4714,7 +4723,7 @@ impl LegendaryCLI {
 
             // cli.py:1735-1754: custom launch options
             let mut launch_options: Vec<(String, String)> = Vec::new();
-            let custom_attributes = game.metadata.get("customAttributes");
+            let custom_attributes = game_metadata.get("customAttributes");
             let mut option_index = 1;
             loop {
                 let name_key = format!("extraLaunchOption_{:03}_Name", option_index);
@@ -4789,7 +4798,7 @@ impl LegendaryCLI {
                 // (installable, dlc_app_name, title, dlc_id)
                 let mut owned_dlc: Vec<(Option<Value>, Option<String>, String, String)> =
                     Vec::new();
-                if let Some(dlc_list) = game.metadata.get("dlcItemList").and_then(Value::as_array)
+                if let Some(dlc_list) = game_metadata.get("dlcItemList").and_then(Value::as_array)
                 {
                     for dlc in dlc_list {
                         let installable = dlc.get("releaseInfo").filter(|v| !v.is_null()).cloned();
@@ -4939,7 +4948,7 @@ impl LegendaryCLI {
                 // cli.py:1811-1823: installed DLC
                 let mut installed_dlc_human: Vec<String> = Vec::new();
                 let mut installed_dlc_json: Vec<Value> = Vec::new();
-                if let Some(dlc_list) = game.metadata.get("dlcItemList").and_then(Value::as_array) {
+                if let Some(dlc_list) = game_metadata.get("dlcItemList").and_then(Value::as_array) {
                     for dlc in dlc_list {
                         let release_info = dlc.get("releaseInfo").and_then(Value::as_array);
                         if release_info.map_or(true, |arr| arr.is_empty()) {
@@ -5689,8 +5698,8 @@ impl LegendaryCLI {
             let mut activated = 0usize;
             let empty_dlc: Vec<Value> = Vec::new();
             for game in &games {
-                let dlc_items = game
-                    .metadata
+                let metadata = game.metadata.value();
+                let dlc_items = metadata
                     .get("dlcItemList")
                     .and_then(Value::as_array)
                     .unwrap_or(&empty_dlc);
@@ -5721,7 +5730,7 @@ impl LegendaryCLI {
                             .to_string(),
                         asset_infos: HashMap::new(),
                         base_urls: Vec::new(),
-                        metadata: dlc_data.clone(),
+                        metadata: Metadata::from_value(dlc_data),
                         sidecar: None,
                         achievements: None,
                     };
