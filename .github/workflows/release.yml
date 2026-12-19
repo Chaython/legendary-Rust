@@ -7,9 +7,14 @@ on:
     tags:
       - '*.*.*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag for a full release from the selected ref (for example, 0.22.0 or v0.22.0)'
+        required: true
+        type: string
 
 # Serialize publications for each ref so an older build cannot overwrite a
-# newer continuous release.
+# newer continuous prerelease.
 concurrency:
   group: legendary-release-${{ github.ref }}
   cancel-in-progress: false
@@ -29,8 +34,7 @@ jobs:
     steps:
     # Checkout must run before downloading artifacts: actions/checkout cleans
     # the workspace, which would otherwise remove dist/.
-    - name: Check out continuous tag target
-      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    - name: Check out repository
       uses: actions/checkout@v6
 
     - name: Download binaries
@@ -58,7 +62,7 @@ jobs:
 
     - name: Check continuous build freshness
       id: freshness
-      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       run: |
         set -euo pipefail
         current_head="$(git ls-remote origin "refs/heads/${GITHUB_REF_NAME}" | cut -f1)"
@@ -69,17 +73,45 @@ jobs:
           echo "publish=true" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Validate full release tag
+      id: release_tag
+      if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+      env:
+        RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+      run: |
+        set -euo pipefail
+        if ! git check-ref-format "refs/tags/${RELEASE_TAG}"; then
+          echo "::error::Invalid release tag: ${RELEASE_TAG}"
+          exit 1
+        fi
+        if [ "${RELEASE_TAG}" = "continuous" ]; then
+          echo "::error::The 'continuous' tag is reserved for automatic prereleases."
+          exit 1
+        fi
+        tag_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}^{}" | awk 'NR == 1 { print $1 }')"
+        if [ -z "${tag_commit}" ]; then
+          tag_commit="$(git ls-remote origin "refs/tags/${RELEASE_TAG}" | awk 'NR == 1 { print $1 }')"
+        fi
+        if [ -n "${tag_commit}" ] && [ "${tag_commit}" != "${GITHUB_SHA}" ]; then
+          echo "::error::Tag ${RELEASE_TAG} already points to ${tag_commit}, not ${GITHUB_SHA}."
+          exit 1
+        fi
+        printf 'name=%s\n' "${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
     - name: Move continuous tag
-      if: ${{ !startsWith(github.ref, 'refs/tags/') && steps.freshness.outputs.publish == 'true' }}
+      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.freshness.outputs.publish == 'true' }}
       run: |
         git tag -f continuous "$GITHUB_SHA"
         git push --force origin "refs/tags/continuous:refs/tags/continuous"
 
-    - name: Publish versioned release
-      if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    - name: Publish full release
+      if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
       uses: softprops/action-gh-release@v2
       with:
+        tag_name: ${{ steps.release_tag.outputs.name }}
+        target_commitish: ${{ github.sha }}
         generate_release_notes: true
+        prerelease: false
         make_latest: true
         overwrite_files: true
         fail_on_unmatched_files: true
@@ -91,8 +123,8 @@ jobs:
           dist/legendary_windows_arm64.exe
           dist/legendary_windows_x64.exe
 
-    - name: Publish continuous release
-      if: ${{ !startsWith(github.ref, 'refs/tags/') && steps.freshness.outputs.publish == 'true' }}
+    - name: Publish continuous prerelease
+      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.freshness.outputs.publish == 'true' }}
       uses: softprops/action-gh-release@v2
       with:
         tag_name: continuous
