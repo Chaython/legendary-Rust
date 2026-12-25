@@ -22,7 +22,7 @@
 //!   mirroring Python's try/except default-return behaviour.
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use log::{debug, error, info, warn};
@@ -368,8 +368,9 @@ impl LGDLFS {
             Error::Io(std::io::Error::other(e.to_string()))
         })?;
         let path = self.manifest_filename(app_name, version, platform);
-        let mut file = File::create(path)?;
-        file.write_all(&data)?;
+        let tmp_path = path.with_extension("tmp");
+        std::fs::write(&tmp_path, &data)?;
+        std::fs::rename(&tmp_path, &path)?;
         Ok(())
     }
 
@@ -519,7 +520,13 @@ impl LGDLFS {
 
     pub fn set_installed_game(&mut self, app_name: &str, install_info: &InstalledGame) -> Result<()> {
         if self._installed.is_none() {
-            self._installed = Some(Value::Object(Map::new()));
+            // Load from disk first so we never wipe an existing installed.json;
+            // fall back to an empty map only when the file is missing/unreadable,
+            // mirroring get_installed_game's load-on-demand behaviour.
+            self._installed = Some(
+                read_json_logged(self.installed_path.clone(), "Failed to load installed game data")
+                    .unwrap_or_else(|| Value::Object(Map::new())),
+            );
         }
         let info = serde_json::to_value(install_info)?;
         let map = self._installed.as_mut().unwrap().as_object_mut().unwrap();
@@ -835,8 +842,9 @@ fn read_json_logged(path: PathBuf, context: &str) -> Option<Value> {
 fn write_json_file(path: &Path, data: &Value) -> Result<()> {
     let sorted = sort_json_keys(data);
     let text = serde_json::to_string_pretty(&sorted)?;
-    let mut file = File::create(path)?;
-    file.write_all(text.as_bytes())?;
+    let tmp_path = path.with_extension("tmp");
+    std::fs::write(&tmp_path, text.as_bytes())?;
+    std::fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
@@ -871,6 +879,9 @@ fn now_seconds() -> i64 {
 mod tests {
     use super::*;
 
+    // LEGENDARY_CONFIG_PATH is process-global; serialize tests that set it.
+    static INSTALLED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Isolated LGDLFS over a temp directory (via LEGENDARY_CONFIG_PATH),
     /// verifying the file-as-store metadata semantics of the read-and-discard
     /// design: get reads on demand (no cache), missing games yield None, name
@@ -878,6 +889,7 @@ mod tests {
     /// LGDLFS), and delete removes the file (second delete errors).
     #[test]
     fn game_metadata_file_store_roundtrip() {
+        let _lock = INSTALLED_TEST_LOCK.lock().unwrap();
         // Workspace-local temp (the sandbox denies child-process writes
         // outside the workspace; CARGO_MANIFEST_DIR is the package root).
         let temp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -948,5 +960,88 @@ mod tests {
         std::env::remove_var("LEGENDARY_CONFIG_PATH");
         let _ = fs::remove_dir_all(&temp);
         result.expect("metadata file-store roundtrip");
+    }
+
+    /// Finding 1 (HIGH): set_installed_game must not wipe installed.json when
+    /// the in-memory cache is None but the file already exists on disk — it
+    /// must load from disk first (mirrors get_installed_game), only falling
+    /// back to an empty map when the file is missing/unreadable.
+    #[test]
+    fn set_installed_game_preserves_existing_disk_data() {
+        let _lock = INSTALLED_TEST_LOCK.lock().unwrap();
+        let temp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("lgndry-installed-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        std::env::set_var("LEGENDARY_CONFIG_PATH", &temp);
+        let result = (|| -> Result<()> {
+            fs::create_dir_all(&temp)?;
+            let mut lgd = LGDLFS::new(None)?;
+
+            // Pre-seed installed.json with GameA on disk.
+            let existing = serde_json::json!({ "GameA": { "app_name": "GameA", "title": "Game A" } });
+            write_json_file(&lgd.installed_path, &existing)?;
+
+            // Simulate an empty in-memory cache while the file has data.
+            lgd._installed = None;
+
+            // Adding GameB must keep GameA.
+            let game_b = InstalledGame {
+                app_name: "GameB".to_string(),
+                install_path: "/installs/GameB".to_string(),
+                title: "Game B".to_string(),
+                version: "1.0".to_string(),
+                base_urls: vec![],
+                can_run_offline: false,
+                egl_guid: "guid-b".to_string(),
+                executable: "GameB.exe".to_string(),
+                install_size: 100,
+                install_tags: vec![],
+                is_dlc: false,
+                launch_parameters: "".to_string(),
+                manifest_path: "GameB.manifest".to_string(),
+                needs_verification: false,
+                platform: "Windows".to_string(),
+                prereq_info: None,
+                uninstaller: None,
+                requires_ot: false,
+                save_path: None,
+                is_preloaded: false,
+            };
+            lgd.set_installed_game("GameB", &game_b)?;
+
+            let saved = std::fs::read_to_string(&lgd.installed_path)?;
+            let saved: Value = serde_json::from_str(&saved)?;
+            let map = saved.as_object().expect("installed.json is an object");
+            assert!(map.contains_key("GameA"), "pre-existing GameA must survive");
+            assert!(map.contains_key("GameB"), "new GameB must be written");
+            Ok(())
+        })();
+        std::env::remove_var("LEGENDARY_CONFIG_PATH");
+        let _ = fs::remove_dir_all(&temp);
+        result.expect("set_installed_game preserves existing disk data");
+    }
+
+    /// Finding 2 (MED): write_json_file must leave a valid file with no .tmp leftover.
+    #[test]
+    fn write_json_file_atomic_no_tmp_leftover() {
+        let temp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("write-json-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        fs::create_dir_all(&temp).unwrap();
+        let target = temp.join("data.json");
+        let value = serde_json::json!({ "a": 1, "b": [1, 2, 3] });
+        write_json_file(&target, &value).expect("write succeeds");
+
+        // File exists, is valid JSON, and round-trips.
+        let contents = std::fs::read_to_string(&target).unwrap();
+        let back: Value = serde_json::from_str(&contents).unwrap();
+        assert_eq!(back, value);
+
+        // No .tmp leftover next to the target.
+        let tmp = target.with_extension("tmp");
+        assert!(!tmp.exists(), "atomic swap must leave no .tmp file");
+        let _ = fs::remove_dir_all(&temp);
     }
 }

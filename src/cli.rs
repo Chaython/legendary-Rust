@@ -6786,7 +6786,7 @@ impl LegendaryCLI {
                     }
                 }
                 _ if candidates.is_empty() => {
-                    if self.yes || get_boolean_choice(&format!("No candidate found for {:?}; delete game records?", name), true).unwrap_or(true) {
+                    if self.yes || get_boolean_choice(&format!("No candidate found for {:?}; delete game records?", name), true).unwrap_or(false) {
                         let platform = if igame.platform.is_empty() { None } else { Some(igame.platform.as_str()) };
                         self.core.lgd.delete_game_records(&name, &igame.version, platform)?;
                         info!("Deleted records for {:?}", name);
@@ -6802,7 +6802,13 @@ impl LegendaryCLI {
                         info!("  {}: {} [{}]", i + 1, c.display(), tag);
                     }
                     let pick: usize = if self.yes {
-                        candidates.iter().position(|c| matches!(classify_candidate(c, &executable), CandidateKind::Verified(_))).unwrap_or(0)
+                        match candidates.iter().position(|c| matches!(classify_candidate(c, &executable), CandidateKind::Verified(_))) {
+                            Some(pick) => pick,
+                            None => {
+                                info!("No verified candidate for {:?}; skipping", name);
+                                continue;
+                            }
+                        }
                     } else {
                         get_int_choice(
                             &format!("Choose a candidate to relocate {:?} to (1-{}):", name, candidates.len()),

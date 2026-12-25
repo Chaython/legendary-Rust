@@ -17,7 +17,7 @@
 //! - get_dir_size ignores walk errors (missing/unreadable entries are skipped).
 
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -410,8 +410,9 @@ impl LockedJSONData {
             Some(data) => {
                 let sorted = sort_json_keys(data);
                 let text = serde_json::to_string_pretty(&sorted)?;
-                let mut file = fs::File::create(&self.file_path)?;
-                file.write_all(text.as_bytes())?;
+                let tmp_path = self.file_path.with_extension("tmp");
+                std::fs::write(&tmp_path, text.as_bytes())?;
+                std::fs::rename(&tmp_path, &self.file_path)?;
                 debug!("Wrote JSON data to {:?}", self.file_path);
                 Ok(())
             }

@@ -5,8 +5,8 @@
 //! default client credentials match the Python original.
 //!
 //! Deviations from the Python original:
-//! - InvalidCredentialsError (src/models/exceptions.rs) carries no payload, so the EGS
-//!   error code is logged and a plain InvalidCredentialsError is raised.
+//! - InvalidCredentialsError (src/models/exceptions.rs) now carries the EGS
+//!   `errorCode` string, which is passed through at the login raise sites.
 //! - resume_session cannot mutate the caller's session dict (&Value is immutable);
 //!   the merged session JSON is returned instead, and self.user is updated.
 //! - update_egs_params uses Value::get (no KeyError on missing keys) and treats only
@@ -84,12 +84,17 @@ pub struct EPCAPI {
 }
 
 impl EPCAPI {
-    /// Creates a new EPCAPI. timeout of None (or <= 0.0) means no request timeout,
-    /// mirroring timeout if timeout > 0 else None.
+    /// Creates a new EPCAPI. `timeout` defaults to 10.0s when `None`, mirroring
+    /// Python's `timeout=10.0`; <= 0.0 means no request timeout, mirroring
+    /// `timeout if timeout > 0 else None`.
     pub fn new(lc: Option<&str>, cc: Option<&str>, timeout: Option<f64>) -> Result<Self> {
         let language_code = lc.unwrap_or("en").to_string();
         let country_code = cc.unwrap_or("US").to_string();
-        let request_timeout = timeout.filter(|&t| t > 0.0).map(Duration::from_secs_f64);
+        let request_timeout = match timeout {
+            None => Some(Duration::from_secs_f64(10.0)),
+            Some(t) if t > 0.0 => Some(Duration::from_secs_f64(t)),
+            _ => None,
+        };
         Ok(Self {
             client: Self::build_client()?,
             unauth_client: Self::build_client()?,
@@ -205,7 +210,7 @@ impl EPCAPI {
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
             log::warn!(target: "EPCAPI", "Login to EGS API failed with errorCode: {}", code);
-            return Err(Error::InvalidCredentials(InvalidCredentialsError));
+            return Err(Error::InvalidCredentials(InvalidCredentialsError(code.to_string())));
         }
         // Python mutates the caller's session dict here; Rust returns the merged JSON instead.
         self.user = Some(j.clone());
@@ -288,7 +293,7 @@ impl EPCAPI {
                     .unwrap_or("");
                 log::error!(target: "EPCAPI", "Login to EGS API failed with errorCode: {}", msg);
             }
-            return Err(Error::InvalidCredentials(InvalidCredentialsError));
+            return Err(Error::InvalidCredentials(InvalidCredentialsError(code.to_string())));
         }
         if is_client_error {
             log::error!(
@@ -298,7 +303,7 @@ impl EPCAPI {
                 "EGS API responded with status but no error in response",
 
             );
-            return Err(Error::InvalidCredentials(InvalidCredentialsError));
+            return Err(Error::InvalidCredentials(InvalidCredentialsError("unknown".to_string())));
         }
         self.access_token = j
             .get("access_token")
@@ -884,5 +889,35 @@ impl EPCAPI {
     pub fn unauth_put(&self, url: &str, data: Vec<u8>) -> Result<()> {
         let _resp = self.unauth_client.put(url).body(data).send()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epcapi_none_timeout_defaults_to_10_seconds() {
+        // Python: EPCAPI(lc='en', cc='US', timeout=10.0); None means "use default".
+        let api = EPCAPI::new(Some("en"), Some("US"), None).unwrap();
+        assert_eq!(api.request_timeout, Some(Duration::from_secs_f64(10.0)));
+    }
+
+    #[test]
+    fn epcapi_explicit_timeout_is_honoured() {
+        let api = EPCAPI::new(Some("en"), Some("US"), Some(2.5)).unwrap();
+        assert_eq!(api.request_timeout, Some(Duration::from_secs_f64(2.5)));
+    }
+
+    #[test]
+    fn epcapi_non_positive_timeout_means_no_timeout() {
+        for timeout in [0.0, -1.0, -100.0] {
+            let api = EPCAPI::new(Some("en"), Some("US"), Some(timeout)).unwrap();
+            assert_eq!(
+                api.request_timeout,
+                None,
+                "timeout {timeout} should disable request timeouts"
+            );
+        }
     }
 }

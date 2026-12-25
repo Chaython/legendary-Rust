@@ -2864,14 +2864,14 @@ impl LegendaryCore {
             }
             // core.py:985-986: fname is user/namespace/app_name/.../manifest.
             let parts: Vec<&str> = fname.split('/').collect();
-            let app_seg = parts
-                .get(2)
-                .copied()
-                .ok_or_else(|| anyhow!("cloud save path {fname:?} has no app segment"))?;
-            let manifest_name = parts
-                .get(4)
-                .copied()
-                .ok_or_else(|| anyhow!("cloud save path {fname:?} has no manifest segment"))?;
+            let Some(app_seg) = parts.get(2).copied() else {
+                warn!("skipping malformed cloud-save entry {:?}", fname);
+                continue;
+            };
+            let Some(manifest_name) = parts.get(4).copied() else {
+                warn!("skipping malformed cloud-save entry {:?}", fname);
+                continue;
+            };
             let last_modified = json_key(f, "lastModified")?
                 .as_str()
                 .ok_or_else(|| anyhow!("cloud file {fname:?} has no lastModified"))?;
@@ -3399,19 +3399,20 @@ impl LegendaryCore {
             .and_then(Value::as_object)
             .ok_or_else(|| anyhow!("cloud save listing response has no files"))?;
 
+        let mut failed: Vec<String> = Vec::new();
         for (fname, f) in files {
             if !fname.contains(".manifest") {
                 continue;
             }
             let parts: Vec<&str> = fname.split('/').collect();
-            let app_seg = parts
-                .get(2)
-                .copied()
-                .ok_or_else(|| anyhow!("cloud save path {fname:?} has no app segment"))?;
-            let cloud_manifest = parts
-                .get(4)
-                .copied()
-                .ok_or_else(|| anyhow!("cloud save path {fname:?} has no manifest segment"))?;
+            let Some(app_seg) = parts.get(2).copied() else {
+                warn!("skipping malformed cloud-save entry {:?}", fname);
+                continue;
+            };
+            let Some(cloud_manifest) = parts.get(4).copied() else {
+                warn!("skipping malformed cloud-save entry {:?}", fname);
+                continue;
+            };
 
             // core.py:1195-1196
             if !manifest_name.is_empty() && cloud_manifest != manifest_name {
@@ -3497,6 +3498,7 @@ impl LegendaryCore {
             // core.py:1232-1248: download chunks required for extraction.
             let base_parts: Vec<&str> = fname.splitn(4, '/').take(3).collect();
             let mut chunks: HashMap<u128, Vec<u8>> = HashMap::new();
+            let mut chunk_download_failed = false;
             for chunk in &m.chunk_data_list.elements {
                 let chunk_path = chunk.path();
                 let cpath = cloud_chunk_path(&base_parts, &chunk_path);
@@ -3511,11 +3513,16 @@ impl LegendaryCore {
                 let (status, content) = self.egs.unauth_get(chunk_link)?;
                 if status != 200 {
                     error!("Download failed, status code: {status}");
+                    chunk_download_failed = true;
                     break;
                 }
                 let mut c = Chunk::read_buffer(&content, &HashMap::new())?;
                 let data = c.data()?;
                 chunks.insert(c.guid_num(), data);
+            }
+            if chunk_download_failed {
+                failed.push(fname.clone());
+                continue;
             }
 
             // core.py:1250-1258
@@ -3585,6 +3592,16 @@ impl LegendaryCore {
             }
         }
 
+        // Inherited from core.py: a truncated/partial save was silently written
+        // as "success". Track incomplete downloads and fail loudly instead.
+        if !failed.is_empty() {
+            return Err(anyhow!(
+                "{} save file(s) failed to download completely: {}",
+                failed.len(),
+                failed.join(", ")
+            ));
+        }
+
         info!("Successfully completed savegame download.");
         Ok(())
     }
@@ -3617,7 +3634,10 @@ impl LegendaryCore {
                 continue;
             }
 
-            let file_app = fname.split('/').nth(2).unwrap_or_default();
+            let Some(file_app) = fname.split('/').nth(2) else {
+                warn!("skipping malformed cloud-save entry {:?}", fname);
+                continue;
+            };
             let display_name = fname.splitn(3, '/').nth(2).unwrap_or_default();
             info!("Checking {file_app} {display_name:?}...");
 
