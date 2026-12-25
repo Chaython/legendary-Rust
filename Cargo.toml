@@ -1,6 +1,6 @@
 [package]
 name = "legendary"
-version = "0.21.1"
+version = "0.21.2"
 edition = "2021"
 description = "Free and open-source replacement for the Epic Games Launcher application"
 license = "GPL-3.0-or-later"
