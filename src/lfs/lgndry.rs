@@ -552,6 +552,51 @@ impl LGDLFS {
         write_json_file(&self.installed_path, self._installed.as_ref().unwrap())
     }
 
+    /// Delete all legendary records for a game: its `installed.json` entry,
+    /// its `metadata/<app_name>.json` file, and any cached manifests for that
+    /// app. Returns the paths that were deleted (missing ones are simply not
+    /// listed). Mirrors the record removal the `relocate` command performs
+    /// when a missing game cannot be found on any scanned root.
+    pub fn delete_game_records(&mut self, app_name: &str, version: &str, platform: Option<&str>) -> Result<Vec<PathBuf>> {
+        let mut deleted: Vec<PathBuf> = Vec::new();
+
+        // 1. installed.json entry (no-op when the app is not installed).
+        let was_installed = self
+            ._installed
+            .as_ref()
+            .is_some_and(|data| data.as_object().is_some_and(|map| map.contains_key(app_name)));
+        if was_installed {
+            self.remove_installed_game(app_name)?;
+            deleted.push(self.installed_path.clone());
+        }
+
+        // 2. metadata/<app_name>.json.
+        let meta_file = self.path.join("metadata").join(format!("{app_name}.json"));
+        if meta_file.try_exists().unwrap_or(false) {
+            fs::remove_file(&meta_file)?;
+            deleted.push(meta_file);
+        }
+
+        // 3. cached manifests for this exact app/version/platform. Exact file
+        //    names, not a prefix match — a prefix could collide with sibling apps
+        //    whose cleaned names share this app's prefix (e.g. "Hollow Knight"
+        //    vs "Hollow Knight Silksong").
+        for manifest in [
+            self.manifest_filename(app_name, version, platform),
+            self.manifest_filename(app_name, version, None),
+        ] {
+            if manifest.try_exists().unwrap_or(false) {
+                if let Err(e) = fs::remove_file(&manifest) {
+                    warn!("Failed to delete manifest {:?}: {e:?}", manifest);
+                    continue;
+                }
+                deleted.push(manifest);
+            }
+        }
+
+        Ok(deleted)
+    }
+
     pub fn get_installed_list(&mut self) -> Vec<InstalledGame> {
         match &self._installed {
             None => Vec::new(),

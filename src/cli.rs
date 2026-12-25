@@ -204,6 +204,8 @@ pub enum CliCommand {
     ListSaves(ListSavesArgs),
     #[command(about = "Move specified app name to a new location")]
     Move(MoveArgs),
+    #[command(about = "Scan drives for missing game folders and relocate or remove records")]
+    Relocate(RelocateArgs),
     #[command(about = "Show legendary status information")]
     Status(StatusArgs),
     #[command(about = "Sync cloud saves")]
@@ -690,6 +692,22 @@ pub struct MoveArgs {
     /// Only change legendary database, do not move files (e.g. if already moved)
     #[arg(long = "skip-move")]
     pub skip_move: bool,
+}
+
+/// Relocate command: scan drive roots for installed games whose install
+/// directory is missing, then either update the record to a found candidate
+/// or offer to delete the game's legendary records. Fully offline.
+#[derive(Args, Debug)]
+pub struct RelocateArgs {
+    /// Name of the app to relocate (optional; when omitted, every installed
+    /// game with a missing directory is considered)
+    #[arg(value_name = "App Name")]
+    pub app_name: Option<String>,
+    /// Drive roots or directories to scan, repeatable. Defaults to every
+    /// existing drive root (A:\\..=Z:\\ on Windows) or to `/` plus the home
+    /// directory on other platforms
+    #[arg(long = "roots", value_name = "PATH")]
+    pub roots: Vec<String>,
 }
 
 /// cli.py:3043-3046.
@@ -1231,6 +1249,7 @@ fn run() -> Result<()> {
         Some(CliCommand::EosOverlay(args)) => cli_app.manage_eos_overlay(args)?,
         Some(CliCommand::Crossover(args)) => cli_app.crossover_setup(args)?,
         Some(CliCommand::Move(args)) => cli_app.r#move(args)?,
+        Some(CliCommand::Relocate(args)) => cli_app.relocate(args)?,
         Some(CliCommand::Achievements(args)) => cli_app.achievements(args)?,
         None => return Ok(()),
     }
@@ -6707,6 +6726,104 @@ impl LegendaryCLI {
         Ok(())
     }
 
+    /// Scan drive roots for installed games whose install directory is missing;
+    /// relocate to a found candidate or offer to delete the game's records.
+    /// Fully offline: no login or API calls.
+    pub fn relocate(&mut self, args: &RelocateArgs) -> Result<()> {
+        // Guard: only one instance of Legendary may touch installed data at a time.
+        if !self.core.lgd.lock_installed() {
+            error!(
+                "Failed to acquire installed data lock, only one instance of Legendary may install/import/move applications at a time.",
+            );
+            return Ok(());
+        }
+
+        let roots = resolve_roots(args);
+        if roots.is_empty() {
+            info!("No usable scan roots for relocate.");
+            return Ok(());
+        }
+
+        let names: Vec<String> = if let Some(name) = &args.app_name {
+            let resolved = self.resolve_aliases(name);
+            match self.core.get_installed_game(&resolved, true) {
+                Some(_) => vec![resolved],
+                None => {
+                    error!("No installed game found for {:?}", name);
+                    return Ok(());
+                }
+            }
+        } else {
+            self.core
+                .get_installed_list(true)
+                .iter()
+                .filter(|g| !Path::new(&g.install_path).exists())
+                .map(|g| g.app_name.clone())
+                .collect()
+        };
+
+        for name in names {
+            let mut igame = match self.core.get_installed_game(&name, true) {
+                Some(g) => g,
+                None => continue,
+            };
+            let executable = igame.executable.clone();
+            let candidates = scan_candidates(&roots, &igame.app_name, &name, 5);
+
+            let verified: Vec<PathBuf> = candidates
+                .iter()
+                .filter(|c| matches!(classify_candidate(c, &executable), CandidateKind::Verified(_)))
+                .cloned()
+                .collect();
+
+            match verified.len() {
+                1 => {
+                    let candidate = verified.into_iter().next().unwrap();
+                    if self.yes || get_boolean_choice(&format!("Relocate {:?} from {:?} to {:?}?", name, igame.install_path, candidate), true).unwrap_or(true) {
+                        igame.install_path = candidate.to_string_lossy().to_string();
+                        self.core.install_game(&mut igame)?;
+                        info!("Relocated {:?} to {:?}", name, candidate);
+                    }
+                }
+                _ if candidates.is_empty() => {
+                    if self.yes || get_boolean_choice(&format!("No candidate found for {:?}; delete game records?", name), true).unwrap_or(true) {
+                        let platform = if igame.platform.is_empty() { None } else { Some(igame.platform.as_str()) };
+                        self.core.lgd.delete_game_records(&name, &igame.version, platform)?;
+                        info!("Deleted records for {:?}", name);
+                    }
+                }
+                _ => {
+                    info!("Candidates for {:?}:", name);
+                    for (i, c) in candidates.iter().enumerate() {
+                        let tag = match classify_candidate(c, &executable) {
+                            CandidateKind::Verified(_) => "VERIFIED",
+                            CandidateKind::NameOnly(_) => "NAME_ONLY",
+                        };
+                        info!("  {}: {} [{}]", i + 1, c.display(), tag);
+                    }
+                    let pick: usize = if self.yes {
+                        candidates.iter().position(|c| matches!(classify_candidate(c, &executable), CandidateKind::Verified(_))).unwrap_or(0)
+                    } else {
+                        get_int_choice(
+                            &format!("Choose a candidate to relocate {:?} to (1-{}):", name, candidates.len()),
+                            Some(1),
+                            Some(1),
+                            Some(candidates.len() as i64),
+                            false,
+                        )?.unwrap_or(1) as usize - 1
+                    };
+                    if self.yes || get_boolean_choice(&format!("Relocate {:?} from {:?} to {:?}?", name, igame.install_path, candidates[pick]), true).unwrap_or(true) {
+                        igame.install_path = candidates[pick].to_string_lossy().to_string();
+                        self.core.install_game(&mut igame)?;
+                        info!("Relocated {:?} to {:?}", name, candidates[pick]);
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     /// Port of the achievements handler (cli.py:2671-2716).
     ///
     /// Deviations:
@@ -7313,6 +7430,155 @@ mod json_stream_tests {
                 new_output(&games, &empty, pretty),
                 "no-dlc-entries pretty={pretty}"
             );
+        }
+    }
+}
+
+/// Candidate classification for the relocate command.
+#[allow(dead_code)]
+enum CandidateKind {
+    Verified(PathBuf),
+    NameOnly(PathBuf),
+}
+
+/// Classify a scanned candidate folder as VERIFIED (contains the game's
+/// executable) or NAME_ONLY (folder name matches but executable missing).
+fn classify_candidate(candidate: &Path, executable: &str) -> CandidateKind {
+    if !executable.is_empty() && candidate.join(executable).exists() {
+        CandidateKind::Verified(candidate.to_path_buf())
+    } else {
+        CandidateKind::NameOnly(candidate.to_path_buf())
+    }
+}
+
+/// Recursively scan `dir` up to `depth_limit` levels, collecting folders
+/// whose name matches `folder_name` (case-insensitive) or `app_name`.
+fn scan_dir(dir: &Path, folder_name: &str, app_name: &str, depth: usize, depth_limit: usize, out: &mut Vec<PathBuf>) {
+    if depth > depth_limit {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.eq_ignore_ascii_case(folder_name) || name.eq_ignore_ascii_case(app_name) {
+                    out.push(path.clone());
+                }
+            }
+            scan_dir(&path, folder_name, app_name, depth + 1, depth_limit, out);
+        }
+    }
+}
+
+/// Scan all roots for candidate folders matching `folder_name` or `app_name`,
+/// respecting a depth limit of 5 per root.
+fn scan_candidates(roots: &[PathBuf], folder_name: &str, app_name: &str, depth_limit: usize) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        scan_dir(root, folder_name, app_name, 0, depth_limit, &mut out);
+    }
+    out
+}
+
+/// Resolve the drive roots to scan. On Windows, every existing drive root
+/// (A:\..=Z:). On other platforms, `/` plus the home directory if present.
+fn resolve_roots(args: &RelocateArgs) -> Vec<PathBuf> {
+    if !args.roots.is_empty() {
+        return args.roots.iter().map(PathBuf::from).collect();
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        for letter in b'A'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            if root.try_exists().unwrap_or(false) {
+                roots.push(root);
+            }
+        }
+    } else {
+        roots.push(PathBuf::from("/"));
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                roots.push(PathBuf::from(home));
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_tmp_dir(name: &str) -> PathBuf {
+        let tmp = PathBuf::from("target").join(name);
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn test_classify_verified() {
+        let tmp = test_tmp_dir("test_relocate_verified");
+        std::fs::File::create(tmp.join("Game.exe")).unwrap();
+        assert!(matches!(classify_candidate(&tmp, "Game.exe"), CandidateKind::Verified(_)));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_classify_name_only() {
+        let dir = PathBuf::from("/some/folder");
+        assert!(matches!(classify_candidate(&dir, "Game.exe"), CandidateKind::NameOnly(_)));
+    }
+
+    #[test]
+    fn test_classify_empty_executable_is_name_only() {
+        let dir = PathBuf::from("/some/folder");
+        assert!(matches!(classify_candidate(&dir, ""), CandidateKind::NameOnly(_)));
+    }
+
+    #[test]
+    fn test_scan_dir_case_insensitive_folder_match() {
+        let tmp = test_tmp_dir("test_relocate_case");
+        std::fs::create_dir_all(tmp.join("MyGame")).unwrap();
+        let mut found: Vec<PathBuf> = Vec::new();
+        scan_dir(&tmp, "mygame", "MyGame", 0, 5, &mut found);
+        assert!(!found.is_empty(), "expected case-insensitive match on folder name");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_scan_dir_app_name_match() {
+        let tmp = test_tmp_dir("test_relocate_appname");
+        std::fs::create_dir_all(tmp.join("SomethingElse")).unwrap();
+        let mut found: Vec<PathBuf> = Vec::new();
+        scan_dir(&tmp, "nomatch", "SomethingElse", 0, 5, &mut found);
+        assert!(!found.is_empty(), "expected match on app_name");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_scan_candidates_depth_limit() {
+        let tmp = test_tmp_dir("test_relocate_depth");
+        std::fs::create_dir_all(tmp.join("a").join("b").join("c").join("d").join("e").join("f").join("Target")).unwrap();
+        std::fs::create_dir_all(tmp.join("Target")).unwrap();
+        let mut found: Vec<PathBuf> = Vec::new();
+        scan_dir(&tmp, "Target", "Target", 0, 1, &mut found);
+        assert!(!found.iter().any(|p| p.ends_with("a/b/c/d/e/f/Target")), "depth limit should prevent deep match");
+        assert!(found.iter().any(|p| p.ends_with("Target")), "shallow match should be found");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_resolve_roots_non_windows() {
+        if cfg!(not(windows)) {
+            let args = RelocateArgs { app_name: None, roots: vec![] };
+            let roots = resolve_roots(&args);
+            assert!(!roots.is_empty(), "should return at least /");
+            assert!(roots.iter().any(|p| p == Path::new("/")), "should include root /");
         }
     }
 }
