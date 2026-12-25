@@ -5088,7 +5088,7 @@ fn normalize_path(path: &str) -> String {
 fn is_writeable(path: &str) -> bool {
     let p = Path::new(path);
     // If the path exists, check its metadata
-    if let Ok(_metadata) = std::fs::metadata(p) {
+    if let Ok(metadata) = std::fs::metadata(p) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -5098,6 +5098,7 @@ fn is_writeable(path: &str) -> bool {
         #[cfg(windows)]
         {
             // On Windows, try to create a temporary file in the directory
+            let _ = metadata;
             let parent = p.parent().unwrap_or(p);
             let temp_name = format!(".write_test_{}", std::process::id());
             let temp_path = parent.join(temp_name);

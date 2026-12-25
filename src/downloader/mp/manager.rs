@@ -986,11 +986,8 @@ impl DLManager {
 
             // Python: task is a ChunkTask here.
             let mut do_blocking = true;
-            'inner: loop {
-                let (guid, has_chunk_file) = match task.as_ref() {
-                    Some(MgrTask::Chunk(c)) => (c.chunk_guid, c.chunk_file.is_some()),
-                    _ => break 'inner,
-                };
+            'inner: while let Some(MgrTask::Chunk(c)) = task.as_ref() {
+                let (guid, has_chunk_file) = (c.chunk_guid, c.chunk_file.is_some());
                 // Python: while (task.chunk_guid in in_buffer) or task.chunk_file:
                 let waiting = in_buffer.contains_key(&guid) || has_chunk_file;
                 if !waiting {

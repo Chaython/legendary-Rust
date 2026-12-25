@@ -16,7 +16,10 @@ use std::collections::HashMap;
 
 #[cfg(windows)]
 use winreg::HKEY;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 
+#[cfg(windows)]
 use log::debug;
 #[cfg(not(windows))]
 use log::error;
@@ -111,7 +114,7 @@ pub fn query_registry_entries(_prefix: Option<&str>) -> HashMap<String, Vec<Stri
 
     #[cfg(not(windows))]
     {
-        let prefix = match prefix {
+        let prefix = match _prefix {
             Some(p) => p.to_string(),
             None => {
                 error!("No prefix specified on non-Windows platform");
@@ -212,7 +215,7 @@ pub fn add_registry_entries(overlay_path: &str, _prefix: Option<&str>) {
 
     #[cfg(not(windows))]
     {
-        let prefix = match prefix {
+        let prefix = match _prefix {
             Some(p) => p,
             None => {
                 error!("No prefix specified on non-Windows platform");

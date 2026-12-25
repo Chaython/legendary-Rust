@@ -42,7 +42,7 @@ wildmatch = "2"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
 [[bin]]
