@@ -752,24 +752,26 @@ impl EPCAPI {
         filenames: Option<Vec<String>>,
 
     ) -> Result<Value> {
-        let suffix = if manifests { "/manifests/" } else { "/" };
-        let path = if app_name.is_empty() {
-            suffix.to_string()
-        } else {
-            format!("{}{}", app_name, suffix)
-        };
         let user_id = self.user_id()?;
-        let url = format!(
-
-            "https://{}/api/v1/access/egstore/savesync/{}{}",
-
-            DATASTORAGE_HOST,
-
-            user_id,
-
-            path,
-
-        );
+        // Python: app_name += '/manifests/' if manifests else '/', then
+        // f'{user_id}/{app_name}' — the slash between user_id and app_name
+        // is required; without it the savesync API answers 404.
+        let url = if app_name.is_empty() {
+            format!(
+                "https://{}/api/v1/access/egstore/savesync/{}/",
+                DATASTORAGE_HOST,
+                user_id,
+            )
+        } else {
+            let suffix = if manifests { "manifests/" } else { "" };
+            format!(
+                "https://{}/api/v1/access/egstore/savesync/{}/{}/{}",
+                DATASTORAGE_HOST,
+                user_id,
+                app_name,
+                suffix,
+            )
+        };
         match filenames {
             Some(files) => {
                 let resp = Self::timeout_opt(
