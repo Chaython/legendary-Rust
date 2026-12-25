@@ -39,9 +39,7 @@ jobs:
       run: cargo test --lib --locked
 
     - name: Clippy
-      # No -D warnings: the port carries a small set of accepted warnings;
-      # tighten once they are cleaned up.
-      run: cargo clippy --all-targets --locked
+      run: cargo clippy --all-targets --locked -- -D warnings
 
     - name: Stage release binary (Windows)
       if: runner.os == 'Windows'

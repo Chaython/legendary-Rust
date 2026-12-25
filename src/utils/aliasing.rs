@@ -53,16 +53,12 @@ pub fn generate_aliases(
 ) -> Vec<String> {
     let game_parts = game_parts(game_name);
 
-    let mut aliases: Vec<String> = Vec::new();
-    aliases.push(game_name.to_lowercase().trim().to_string());
-    aliases.push(game_parts.join(" "));
-    aliases.push(game_parts.join(""));
-    aliases.push(
-        game_parts
-            .iter()
-            .map(|p| roman_get(p).to_string())
-            .collect::<String>(),
-    );
+    let mut aliases = vec![
+        game_name.to_lowercase().trim().to_string(),
+        game_parts.join(" "),
+        game_parts.join(""),
+        game_parts.iter().map(|p| roman_get(p).to_string()).collect::<String>(),
+    ];
 
     // single word abbreviation
     if let Some(first_word) =

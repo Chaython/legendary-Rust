@@ -33,7 +33,7 @@ pub fn get_boolean_choice(prompt: &str, default: bool) -> Result<bool, io::Error
     if choice.is_empty() {
         return Ok(default);
     }
-    Ok(choice.chars().next().unwrap_or('n').to_ascii_lowercase() == 'y')
+    Ok(choice.chars().next().unwrap_or('n').eq_ignore_ascii_case(&'y'))
 }
 
 pub fn get_int_choice(

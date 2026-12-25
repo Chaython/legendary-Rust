@@ -15,14 +15,8 @@ use log::{error, info};
 
 /// Mirrors the Python `webview_available` module flag. `false` because no
 /// webview crate is available to create the embedded login window.
+#[allow(non_upper_case_globals)] // Mirrors Python's webview_available flag name; pub API, cannot rename
 pub const webview_available: bool = false;
-
-/// Login URL used by the embedded webview.
-const LOGIN_URL: &str = "https://www.epicgames.com/id/login";
-/// Logout URL used to invalidate existing cookies before login.
-const LOGOUT_URL: &str = "https://www.epicgames.com/id/logout?productName=epic-games&redirectUrl=https://www.epicgames.com/id/login";
-/// Goodbye page loaded before closing the window.
-const GOODBYE_URL: &str = "https://legendary.gl/goodbye";
 
 /// Stub mirroring [`MockLauncher`] from the Python module. No window is created.
 pub struct MockLauncher {
@@ -35,6 +29,12 @@ impl MockLauncher {
         Self {
             callback_result: None,
         }
+    }
+}
+
+impl Default for MockLauncher {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -12,6 +12,12 @@
 /// aliases natively at command-construction time.
 pub struct HiddenAliasSubparsersAction;
 
+impl Default for HiddenAliasSubparsersAction {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HiddenAliasSubparsersAction {
     /// Placeholder constructor kept for API-name compatibility.
     pub fn new() -> Self {

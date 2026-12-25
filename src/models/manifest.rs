@@ -26,7 +26,7 @@ use base64::Engine;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 /// Magic value identifying Epic manifest binary format.
 pub const MANIFEST_MAGIC: u32 = 0x44BE_C00C;
@@ -54,7 +54,7 @@ pub fn read_fstring<R: Read>(bio: &mut R) -> Result<String> {
         let mut buf = vec![0u8; byte_len.saturating_sub(2)];
         bio.read_exact(&mut buf)?;
         let units: Vec<u16> = buf
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let s = String::from_utf16(&units)
@@ -366,14 +366,13 @@ impl Manifest {
     pub fn apply_delta_manifest(&mut self, delta_manifest: &Manifest) {
         let mut added = HashSet::new();
         // overwrite file elements with the ones from the delta manifest
-        let file_count = self.file_manifest_list.elements.len();
         // get_file_by_path lazily caches the path map (&mut self); Python treats the
         // delta manifest as read-only, so work on a local clone instead of requiring &mut.
         let mut delta_files = delta_manifest.file_manifest_list.clone();
-        for idx in 0..file_count {
-            let filename = self.file_manifest_list.elements[idx].filename.clone();
+        for fm in self.file_manifest_list.elements.iter_mut() {
+            let filename = fm.filename.clone();
             if let Ok(delta_file) = delta_files.get_file_by_path(&filename) {
-                self.file_manifest_list.elements[idx] = delta_file.clone();
+                *fm = delta_file.clone();
                 added.insert(filename);
             }
         }
@@ -442,7 +441,7 @@ impl ManifestMeta {
             return self._build_id.as_deref().unwrap();
         }
         let mut s = Sha1::new();
-        s.update(&self.app_id.to_le_bytes());
+        s.update(self.app_id.to_le_bytes());
         s.update(self.app_name.as_bytes());
         s.update(self.build_version.as_bytes());
         s.update(self.launch_exe.as_bytes());
@@ -486,7 +485,7 @@ impl ManifestMeta {
         let size_read = bio.stream_position()?;
         if size_read != meta.meta_size as u64 {
             log::warn!("Did not read entire manifest metadata! Version: {}, {} bytes missing, skipping...", meta.data_version, meta.meta_size - size_read as u32);
-            let _ = bio.seek(SeekFrom::Current((meta.meta_size as i64 - size_read as i64)));
+            let _ = bio.seek(SeekFrom::Current(meta.meta_size as i64 - size_read as i64));
             meta.data_version = 0;
         }
         Ok(meta)
@@ -652,7 +651,7 @@ impl CDL {
         let size_read = bio.stream_position()? - cdl_start;
         if size_read != cdl.size as u64 {
             log::warn!("Did not read entire chunk data list! Version: {}, {} bytes missing, skipping...", cdl.version, cdl.size - size_read as u32);
-            let _ = bio.seek(SeekFrom::Current((cdl.size as i64 - size_read as i64)));
+            let _ = bio.seek(SeekFrom::Current(cdl.size as i64 - size_read as i64));
             cdl.version = 0;
         }
         Ok(cdl)
@@ -752,8 +751,8 @@ impl ChunkInfo {
     }
 
     pub fn group_num(&self) -> u8 {
-        if self._group_num.is_some() {
-            return self._group_num.unwrap();
+        if let Some(num) = self._group_num {
+            return num;
         }
         let bytes: Vec<u8> = self.guid.iter().flat_map(|g| g.to_le_bytes()).collect();
         let crc = crc32_of(&bytes);
@@ -897,7 +896,7 @@ impl FML {
         let size_read = bio.stream_position()? - fml_start;
         if size_read != fml.size as u64 {
             log::warn!("Did not read entire file data list! Version: {}, {} bytes missing, skipping...", fml.version, fml.size - size_read as u32);
-            let _ = bio.seek(SeekFrom::Current((fml.size as i64 - size_read as i64)));
+            let _ = bio.seek(SeekFrom::Current(fml.size as i64 - size_read as i64));
             fml.version = 0;
         }
         Ok(fml)
@@ -1110,12 +1109,12 @@ impl CustomFields {
         for _ in 0..cf.count {
             values.push(read_fstring(bio)?);
         }
-        cf.entries = keys.into_iter().zip(values.into_iter()).collect();
+        cf.entries = keys.into_iter().zip(values).collect();
 
         let size_read = bio.stream_position()? - cf_start;
         if size_read != cf.size as u64 {
             log::warn!("Did not read entire custom fields part! Version: {}, {} bytes missing, skipping...", cf.version, cf.size - size_read as u32);
-            let _ = bio.seek(SeekFrom::Current((cf.size as i64 - size_read as i64)));
+            let _ = bio.seek(SeekFrom::Current(cf.size as i64 - size_read as i64));
             cf.version = 0;
         }
         Ok(cf)
@@ -1191,7 +1190,7 @@ impl EncryptedData {
         let size_read = bio.stream_position()? - ed_start;
         if size_read != ed.size as u64 {
             log::warn!("Did not read entire encrypted data part! Version: {}, {} bytes missing, skipping...", ed.version, ed.size - size_read as u32);
-            let _ = bio.seek(SeekFrom::Current((ed.size as i64 - size_read as i64)));
+            let _ = bio.seek(SeekFrom::Current(ed.size as i64 - size_read as i64));
             ed.version = 0;
         }
         Ok(ed)
@@ -1213,6 +1212,12 @@ impl EncryptedData {
         write_u32(bio, (ed_end - ed_start) as u32)?;
         bio.seek(SeekFrom::Start(ed_end))?;
         Ok(())
+    }
+}
+
+impl Default for EncryptedData {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1258,7 +1263,7 @@ impl EncryptedDataHeader {
         let size_read = bio.stream_position()? - edh_start;
         if size_read != edh.size as u64 {
             log::warn!("Did not read entire encrypted header data part! Version: {}, {} bytes missing, skipping...", edh.version, edh.size - size_read as u32);
-            let _ = bio.seek(SeekFrom::Current((edh.size as i64 - size_read as i64)));
+            let _ = bio.seek(SeekFrom::Current(edh.size as i64 - size_read as i64));
             edh.version = 0;
         }
         Ok(edh)
@@ -1278,6 +1283,12 @@ impl EncryptedDataHeader {
         write_u32(bio, (end - edh_start) as u32)?;
         bio.seek(SeekFrom::Start(end))?;
         Ok(())
+    }
+}
+
+impl Default for EncryptedDataHeader {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

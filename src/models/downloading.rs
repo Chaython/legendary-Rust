@@ -57,7 +57,6 @@ pub struct ChunkTask {
     pub cleanup: bool,
     pub chunk_file: Option<String>,
 }
-/// Flags describing a filesystem operation.
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct TaskFlags: u32 {

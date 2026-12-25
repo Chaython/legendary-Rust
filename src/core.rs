@@ -18,7 +18,7 @@ use crate::models::chunk::Chunk;
 use crate::models::config::LGDConf;
 use crate::models::egl::EGLManifest;
 use crate::models::game::{Achievements, Game, GameAsset, InstalledGame, LaunchParameters, Metadata, SaveGameFile, SaveGameStatus, Sidecar};
-use crate::models::manifest::{Manifest, ManifestComparison};
+use crate::models::manifest::Manifest;
 use crate::models::json_manifest::JSONManifest;
 use crate::models::downloading::{AnalysisResult, ConditionCheckResult};
 use crate::downloader::mp::manager::DLManager;
@@ -43,7 +43,6 @@ use reqwest::header::HeaderValue;
 use reqwest::StatusCode;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
-use url::Url;
 use hex;
 
 /// The core orchestrator, port of Python `LegendaryCore`.
@@ -106,6 +105,18 @@ fn detect_default_locale() -> Option<String> {
     }
     None
 }
+
+// Type aliases to reduce signature complexity (clippy::type_complexity).
+type GameAndDlcList = Result<(Vec<Game>, HashMap<String, Vec<Game>>)>;
+type SaveGameStateResult = Result<(
+    SaveGameStatus,
+    (
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ),
+)>;
+type CdnUrlsResult = Result<(Vec<String>, Vec<String>, String, bool, HashMap<String, String>)>;
+type CdnManifestResult = Result<(Vec<u8>, Vec<String>, bool, HashMap<String, String>)>;
 
 impl LegendaryCore {
     /// EGL version string; port of the Python class attribute _egl_version
@@ -453,7 +464,7 @@ impl LegendaryCore {
     ///   Result (the crate convention for fallible methods).
     fn _login(&mut self, mut lock: LockedJSONData, force_refresh: bool) -> Result<bool> {
         // core.py:217-218: no saved credentials
-        if lock.data().map_or(true, is_falsy_json) {
+        if lock.data().is_none_or(is_falsy_json) {
             return Err(anyhow!("No saved credentials"));
         }
 
@@ -828,7 +839,7 @@ impl LegendaryCore {
         // core.py:349: refetch when the cache is falsy, lacks a truthy value
         // for the namespace, or update is set
         let needs_fetch = is_falsy_json(&achievements)
-            || achievements.get(namespace).map_or(true, is_falsy_json)
+            || achievements.get(namespace).is_none_or(is_falsy_json)
             || update;
         if needs_fetch {
             let response = self.egs.get_game_achievements_user(namespace)?;
@@ -1040,7 +1051,7 @@ impl LegendaryCore {
         // core.py:427-430: sort the buckets. Python sorts by the keys held in
         // the data dicts; the JSON port re-extracts them (see the sort-key
         // helpers below). Sorting is stable, like Python's sorted.
-        completed.sort_by(|a, b| unlock_sort_key(b).cmp(&unlock_sort_key(a)));
+        completed.sort_by_key(|b| std::cmp::Reverse(unlock_sort_key(b)));
         in_progress.sort_by(|a, b| {
             progress_sort_key(b)
                 .partial_cmp(&progress_sort_key(a))
@@ -1125,7 +1136,7 @@ impl LegendaryCore {
 
         // core.py:447: (not cached and latest) or (cached and latest and
         // latest > cached['version'])
-        let cached_truthy = cached.as_ref().map_or(false, |value| !is_falsy_json(value));
+        let cached_truthy = cached.as_ref().is_some_and(|value| !is_falsy_json(value));
         let latest_truthy = !is_falsy_json(&latest);
         let needs_download = if !cached_truthy {
             latest_truthy
@@ -1236,7 +1247,7 @@ impl LegendaryCore {
                 Some(old) => old != &asset_list,
                 None => true,
             };
-            let no_entitlements = self.lgd.entitlements().map_or(true, is_falsy_json);
+            let no_entitlements = self.lgd.entitlements().is_none_or(is_falsy_json);
             if assets_changed || no_entitlements {
                 info!("Updating entitlements.");
                 let entitlements = self.egs.get_user_entitlements_full()?;
@@ -1301,7 +1312,7 @@ impl LegendaryCore {
         self.lgd
             .assets()
             .and_then(|map| map.get("Windows"))
-            .map_or(false, |list| list.iter().any(|asset| asset.app_name == app_name))
+            .is_some_and(|list| list.iter().any(|asset| asset.app_name == app_name))
     }
 
     /// Port of Python asset_available (core.py:504-513).
@@ -1314,14 +1325,11 @@ impl LegendaryCore {
         // Just say yes for Origin titles
         if game
             .third_party_store()
-            .map_or(false, |store| !store.is_empty())
+            .is_some_and(|store| !store.is_empty())
         {
             return true;
         }
-        match self.get_asset(&game.app_name, platform, false) {
-            Ok(_) => true,
-            Err(_) => false,
-        }
+        self.get_asset(&game.app_name, platform, false).is_ok()
     }
 
     /// Port of Python get_game (core.py:515-518).
@@ -1426,7 +1434,7 @@ impl LegendaryCore {
         platform: Option<&str>,
         force_refresh: bool,
         skip_ue: bool,
-    ) -> Result<(Vec<Game>, HashMap<String, Vec<Game>>)> {
+    ) -> GameAndDlcList {
         let platform = platform.unwrap_or("Windows");
         let mut ret: Vec<Game> = Vec::new();
         let mut dlc: HashMap<String, Vec<Game>> = HashMap::new();
@@ -1491,7 +1499,7 @@ impl LegendaryCore {
                     && game
                         .sidecar
                         .as_ref()
-                        .map_or(true, |sidecar| sidecar.rev != windows_asset.sidecar_rev);
+                        .is_none_or(|sidecar| sidecar.rev != windows_asset.sidecar_rev);
                 achievements_updated = game.achievements.is_none() || asset_updated;
             }
             // core.py:565: refresh when metadata is missing, forced, or stale.
@@ -1754,7 +1762,7 @@ impl LegendaryCore {
             // Origin games etc.
             if game
                 .third_party_store()
-                .map_or(false, |store| !store.is_empty())
+                .is_some_and(|store| !store.is_empty())
             {
                 continue;
             }
@@ -1780,7 +1788,7 @@ impl LegendaryCore {
         &mut self,
         force_refresh: bool,
         skip_ue: bool,
-    ) -> Result<(Vec<Game>, HashMap<String, Vec<Game>>)> {
+    ) -> GameAndDlcList {
         let mut ret: Vec<Game> = Vec::new();
         let mut dlc: HashMap<String, Vec<Game>> = HashMap::new();
         // core.py:664-667: get all the app names to ignore, plus the broken
@@ -1977,8 +1985,8 @@ impl LegendaryCore {
             && self.egl_sync_enabled()
             && igame
                 .as_ref()
-                .map_or(false, |game| !game.egl_guid.is_empty())
-            && igame.as_ref().map_or(false, |game| !game.is_dlc);
+                .is_some_and(|game| !game.egl_guid.is_empty())
+            && igame.as_ref().is_some_and(|game| !game.is_dlc);
         if needs_sync {
             // Deviation: see get_installed_list; egl_sync errors are logged
             // because the Rust signature cannot propagate them (section 6).
@@ -2185,7 +2193,7 @@ impl LegendaryCore {
                 for (key, value) in options {
                     let keep = value
                         .as_deref()
-                        .map_or(false, |v| !v.is_empty())
+                        .is_some_and(|v| !v.is_empty())
                         && !key.starts_with(';');
                     if keep {
                         env.insert(
@@ -3162,13 +3170,7 @@ impl LegendaryCore {
         &self,
         path: &str,
         save: Option<&SaveGameFile>,
-    ) -> Result<(
-        SaveGameStatus,
-        (
-            Option<chrono::DateTime<chrono::Utc>>,
-            Option<chrono::DateTime<chrono::Utc>>,
-        ),
-    )> {
+    ) -> SaveGameStateResult {
         // core.py:1116-1120: newest mtime under path (a missing path yields
         // nothing, like os.walk).
         let mut latest: Option<std::time::SystemTime> = None;
@@ -3193,7 +3195,7 @@ impl LegendaryCore {
         }
 
         // core.py:1125-1126: local file time as a UTC instant.
-        let dt_local = latest.map(|st| chrono::DateTime::<chrono::Utc>::from(st));
+        let dt_local = latest.map(chrono::DateTime::<chrono::Utc>::from);
 
         // core.py:1127-1128
         let save = match save {
@@ -3615,7 +3617,7 @@ impl LegendaryCore {
                 continue;
             }
 
-            let file_app = fname.splitn(4, '/').nth(2).unwrap_or_default();
+            let file_app = fname.split('/').nth(2).unwrap_or_default();
             let display_name = fname.splitn(3, '/').nth(2).unwrap_or_default();
             info!("Checking {file_app} {display_name:?}...");
 
@@ -3679,7 +3681,7 @@ impl LegendaryCore {
                 continue;
             }
             // Skip chunks where orphan status could not be reliably determined.
-            let app_seg = fname.splitn(4, '/').nth(2).unwrap_or_default();
+            let app_seg = fname.split('/').nth(2).unwrap_or_default();
             if do_not_delete.contains(app_seg) {
                 continue;
             }
@@ -3857,7 +3859,7 @@ impl LegendaryCore {
         }
         // FILETIME counts 100ns intervals since 1601-01-01, which is the
         // UNIX epoch plus 11644473600 seconds.
-        let intervals = (((secs as i64) + 11_644_473_600) * 10_000_000).max(0) as u64;
+        let intervals = ((secs + 11_644_473_600) * 10_000_000).max(0) as u64;
         let ft = FileTime {
             low: intervals as u32,
             high: (intervals >> 32) as u32,
@@ -3980,7 +3982,7 @@ impl LegendaryCore {
         &self,
         game: &Game,
         platform: &str,
-    ) -> Result<(Vec<String>, Vec<String>, String, bool, HashMap<String, String>)> {
+    ) -> CdnUrlsResult {
         let namespace = game
             .namespace()
             .ok_or_else(|| anyhow!("Game {} has no namespace", game.app_name))?;
@@ -4084,7 +4086,7 @@ impl LegendaryCore {
         game: &Game,
         platform: &str,
         disable_https: bool,
-    ) -> Result<(Vec<u8>, Vec<String>, bool, HashMap<String, String>)> {
+    ) -> CdnManifestResult {
         let (mut manifest_urls, base_urls, manifest_hash, manifest_is_preloaded, manifest_secrets) =
             self.get_cdn_urls(game, platform)?;
 
@@ -4260,10 +4262,10 @@ impl LegendaryCore {
                 game.base_urls = base_urls;
             }
 
-            if old_bytes.is_none() {
-                error!("Could not load old manifest, patching will not work!");
+            if let Some(bytes) = old_bytes {
+                old_manifest = Some(Self::load_manifest(&bytes)?);
             } else {
-                old_manifest = Some(Self::load_manifest(&old_bytes.unwrap())?);
+                error!("Could not load old manifest, patching will not work!");
             }
         }
 
@@ -4274,7 +4276,7 @@ impl LegendaryCore {
             || config_getbool(&self.lgd.config, "Legendary", "disable_https", false);
 
         // --- get new manifest (core.py:1512-1525) ---
-        let mut manifest_secrets: HashMap<String, String> = HashMap::new();
+        let manifest_secrets: HashMap<String, String>;
         let new_manifest_data;
 
         if !override_manifest.is_empty() {
@@ -4329,28 +4331,30 @@ impl LegendaryCore {
                 disable_delta = true;
             }
         }
-        if old_manifest.is_some() && !disable_delta {
-            let delta_manifest_data = if !override_delta_manifest.is_empty() {
-                info!("Overriding delta manifest with {:?}", override_delta_manifest);
-                let (data, _) = self.get_uri_manifest(override_delta_manifest)?;
-                Some(data)
-            } else {
-                self.get_delta_manifest(
-                    &base_urls[0],
-                    old_manifest.as_mut().unwrap().meta.build_id(),
-                    &new_manifest.meta.build_id(),
-                )?
-            };
-            if let Some(data) = delta_manifest_data {
-                let delta_manifest = Self::load_manifest(&data)?;
-                info!(
-                    "Using optimized delta manifest to upgrade from build {:?} to {:?}...",
-                    old_manifest.as_mut().unwrap().meta.build_id(),
-                    new_manifest.meta.build_id()
-                );
-                new_manifest.apply_delta_manifest(&delta_manifest);
-            } else {
-                debug!("No Delta manifest received from CDN.");
+        if let Some(old_manifest) = old_manifest.as_mut() {
+            if !disable_delta {
+                let delta_manifest_data = if !override_delta_manifest.is_empty() {
+                    info!("Overriding delta manifest with {:?}", override_delta_manifest);
+                    let (data, _) = self.get_uri_manifest(override_delta_manifest)?;
+                    Some(data)
+                } else {
+                    self.get_delta_manifest(
+                        &base_urls[0],
+                        old_manifest.meta.build_id(),
+                        new_manifest.meta.build_id(),
+                    )?
+                };
+                if let Some(data) = delta_manifest_data {
+                    let delta_manifest = Self::load_manifest(&data)?;
+                    info!(
+                        "Using optimized delta manifest to upgrade from build {:?} to {:?}...",
+                        old_manifest.meta.build_id(),
+                        new_manifest.meta.build_id()
+                    );
+                    new_manifest.apply_delta_manifest(&delta_manifest);
+                } else {
+                    debug!("No Delta manifest received from CDN.");
+                }
             }
         }
 
@@ -4612,7 +4616,7 @@ impl LegendaryCore {
             .unwrap_or("false")
             .to_lowercase();
 
-        let mut file_install_tag = file_install_tag.unwrap_or_default();
+        let file_install_tag = file_install_tag.unwrap_or_default();
         if file_install_tag.is_empty() {
             // Python: if file_install_tag is None: file_install_tag = []
             // (already handled by unwrap_or_default)
@@ -4898,9 +4902,9 @@ impl LegendaryCore {
             }
             let prereq = self._install_game(installed_game)?;
             self.egl_export(&installed_game.app_name)?;
-            return Ok(prereq);
+            Ok(prereq)
         } else {
-            return self._install_game(installed_game);
+            self._install_game(installed_game)
         }
     }
 
@@ -5064,7 +5068,7 @@ fn normalize_path(path: &str) -> String {
 fn is_writeable(path: &str) -> bool {
     let p = Path::new(path);
     // If the path exists, check its metadata
-    if let Ok(metadata) = std::fs::metadata(p) {
+    if let Ok(_metadata) = std::fs::metadata(p) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -5779,7 +5783,7 @@ impl LegendaryCore {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
             // Python truthiness: None/null data counts as missing.
-            let missing = data.as_ref().map_or(true, |value| value.is_null());
+            let missing = data.as_ref().is_none_or(|value| value.is_null());
             let stale = (now - last_update) > 24.0 * 3600.0;
             (data, missing || stale)
         };

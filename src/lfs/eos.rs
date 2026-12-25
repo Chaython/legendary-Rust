@@ -13,7 +13,6 @@
 //!   builds them at import time).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 #[cfg(windows)]
 use winreg::HKEY;
@@ -75,16 +74,15 @@ mod win {
         query_registry_value, list_registry_values, remove_registry_value, set_registry_value,
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, TYPE_DWORD, TYPE_STRING,
     };
-    pub use winreg::enums::RegType;
-    pub use winreg::types::ToRegValue;
 }
+
 
 /// Query the registry for EOS overlay/Vulkan layer entries.
 ///
 /// On Windows reads HKCU/HKLM directly. On other platforms requires a WINE prefix
 /// (prefix) and parses prefix/user.reg. Returns a map with keys
 /// overlay_path, vulkan_hkcu and vulkan_hklm.
-pub fn query_registry_entries(prefix: Option<&str>) -> HashMap<String, Vec<String>> {
+pub fn query_registry_entries(_prefix: Option<&str>) -> HashMap<String, Vec<String>> {
     let mut result: HashMap<String, Vec<String>> = HashMap::new();
     result.insert("overlay_path".to_string(), Vec::new());
     result.insert("vulkan_hkcu".to_string(), Vec::new());
@@ -174,7 +172,7 @@ fn list_filtered(
 ///
 /// On Windows writes HKCU (overlay path + Vulkan layers). On non-Windows platforms
 /// requires a WINE prefix and patches prefix/user.reg.
-pub fn add_registry_entries(overlay_path: &str, prefix: Option<&str>) {
+pub fn add_registry_entries(overlay_path: &str, _prefix: Option<&str>) {
     #[cfg(windows)]
     {
         debug!("Setting HKCU EOS Overlay Path: {overlay_path}");

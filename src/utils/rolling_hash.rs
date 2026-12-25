@@ -43,7 +43,7 @@ pub fn get_hash(data: &[u8]) -> u64 {
     let table = hash_table();
     let mut h: u64 = 0;
     for &byte in data {
-        h = ((h << 1) | (h >> 63)) ^ table[byte as usize];
+        h = h.rotate_left(1) ^ table[byte as usize];
     }
     h
 }

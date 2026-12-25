@@ -38,6 +38,12 @@ pub struct EPCLFS {
     pub manifests: HashMap<String, Value>,
 }
 
+impl Default for EPCLFS {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EPCLFS {
     /// Create a new `EPCLFS`, expanding the Windows environment paths.
     /// On non-Windows both paths are `None`, mirroring Python.

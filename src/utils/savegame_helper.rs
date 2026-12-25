@@ -20,7 +20,7 @@ use log::{debug, info, warn};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tempfile::NamedTempFile;
@@ -73,7 +73,7 @@ impl SaveGameHelper {
         ci.hash = chunk.hash;
         ci.sha_hash = chunk.sha_hash.unwrap_or([0u8; 20]);
         let path = ci.path();
-        let mut tmp_file = NamedTempFile::new().expect("failed to create temp file");
+        let tmp_file = NamedTempFile::new().expect("failed to create temp file");
         self.files.insert(path.clone(), tmp_file);
         let tf = self.files.get_mut(&path).expect("temp file just inserted");
         let file_size = chunk.write(tf, true).expect("failed to write chunk");
@@ -88,6 +88,7 @@ impl SaveGameHelper {
     /// Mirrors Python's `package_savegame\). Returns the temporary files
     /// keyed by logical path (chunk files plus one manifest file).
     ///
+    #[allow(clippy::too_many_arguments)] // mirrors Python signature
     pub fn package_savegame(&mut self, input_folder: &str, app_name: &str, epic_id: &str,
         cloud_folder: &str, cloud_folder_mac: &str, include_filter: Option<&[String]>,
         exclude_filter: Option<&[String]>, manifest_dt: Option<i64>) -> Result<&HashMap<String, NamedTempFile>> {
@@ -152,15 +153,16 @@ impl SaveGameHelper {
         let mut cur_chunk: Option<Chunk> = None;
         let mut cur_buffer: Option<Vec<u8>> = None;
 
-        files.sort_by(|a, b| a.to_string_lossy().to_lowercase().cmp(&b.to_string_lossy().to_lowercase()));
+        files.sort_by_key(|a| a.to_string_lossy().to_lowercase());
 
         for _file in files {
             let s = fs::metadata(&_file)?;
-            let mut f = FileManifest::default();
-            // get relative path for manifest
-            f.filename = _file.strip_prefix(input)
-                .map(|p| p.to_string_lossy().replace('\\', "/").to_string())
-                .unwrap_or_default();
+            let mut f = FileManifest {
+                filename: _file.strip_prefix(input)
+                    .map(|p| p.to_string_lossy().replace('\\', "/").to_string())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
             debug!("Processing file {:?}", f.filename);
             f.file_size = s.len();
             let mut fhash = Sha1::new();
@@ -260,6 +262,12 @@ impl SaveGameHelper {
                 }
             }
         files
+    }
+}
+
+impl Default for SaveGameHelper {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

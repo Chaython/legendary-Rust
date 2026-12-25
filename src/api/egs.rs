@@ -513,7 +513,7 @@ impl EPCAPI {
         loop {
             let resp = Self::take_json(Self::timeout_opt(
 
-                self.egs_req(Method::GET, &format!(
+                self.egs_req(Method::GET, format!(
 
                     "https://{}/entitlement/api/account/{}/entitlements",
 

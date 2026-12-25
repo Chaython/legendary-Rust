@@ -9,7 +9,6 @@ repository = "https://github.com/derrod/legendary"
 readme = "README.md"
 
 [dependencies]
-aes = "0.8"
 anyhow = "1"
 base64 = "0.22"
 bitflags = "2"

@@ -6,10 +6,9 @@
 //! expansion are ported line-for-line from the Python implementation so the
 //! output is byte-compatible.
 //!
-//! Deviations: the Python source rolled its own AES using the `aes` crate's
-//! ESSENTIAL block-cipher primitive would require the `cipher` crate, which
-//! is not a direct dependency (and Cargo.toml cannot be edited), so AES-128
-//! ECB decryption is implemented directly here using the same tables.
+//! Deviations: the Python source used the `aes` crate; this port reimplements
+//! AES-128 ECB decryption directly using the same S-box / round-key tables, so
+//! no `aes` or `cipher` dependency is needed and output is byte-compatible.
 
 /// AES S-box (encryption), used for the key schedule.
 const S_BOX: [u8; 256] = [
@@ -67,7 +66,7 @@ fn expand_key(master_key: &[u8; 16]) -> [[u8; 16]; N_ROUNDS + 1] {
     let mut rcon_i: usize = 0;
     while key_cols.len() < (N_ROUNDS + 1) * 4 {
         let mut word = *key_cols.last().unwrap();
-        if key_cols.len() % 4 == 0 {
+        if key_cols.len().is_multiple_of(4) {
             // circular shift
             word = [word[1], word[2], word[3], word[0]];
             // map through S-box
@@ -91,27 +90,12 @@ fn expand_key(master_key: &[u8; 16]) -> [[u8; 16]; N_ROUNDS + 1] {
     km
 }
 
-fn sub_bytes(s: &mut [[u8; 4]; 4]) {
-    for row in s.iter_mut() {
-        for byte in row.iter_mut() {
-            *byte = S_BOX[*byte as usize];
-        }
-    }
-}
-
 fn inv_sub_bytes(s: &mut [[u8; 4]; 4]) {
     for row in s.iter_mut() {
         for byte in row.iter_mut() {
             *byte = INV_S_BOX[*byte as usize];
         }
     }
-}
-
-fn shift_rows(s: &mut [[u8; 4]; 4]) {
-    // s is [row][col]
-    let t01 = s[0][1]; s[0][1] = s[1][1]; s[1][1] = s[2][1]; s[2][1] = s[3][1]; s[3][1] = t01;
-    let t02 = s[0][2]; s[0][2] = s[1][2]; s[1][2] = s[2][2]; s[2][2] = s[3][2]; s[3][2] = t02;
-    let t03 = s[0][3]; s[0][3] = s[1][3]; s[1][3] = s[2][3]; s[2][3] = s[3][3]; s[3][3] = t03;
 }
 
 fn inv_shift_rows(s: &mut [[u8; 4]; 4]) {
@@ -125,14 +109,14 @@ fn inv_shift_rows(s: &mut [[u8; 4]; 4]) {
 }
 
 fn inv_mix_columns(s: &mut [[u8; 4]; 4]) {
-    for r in 0..4 {
-        let a0 = s[r][0]; let a1 = s[r][1]; let a2 = s[r][2]; let a3 = s[r][3];
+    for row in s.iter_mut() {
+        let a0 = row[0]; let a1 = row[1]; let a2 = row[2]; let a3 = row[3];
         let u = xtime(xtime(a0 ^ a2));
         let v = xtime(xtime(a1 ^ a3));
-        s[r][0] = a0 ^ u;
-        s[r][1] = a1 ^ v;
-        s[r][2] = a2 ^ u;
-        s[r][3] = a3 ^ v;
+        row[0] = a0 ^ u;
+        row[1] = a1 ^ v;
+        row[2] = a2 ^ u;
+        row[3] = a3 ^ v;
     }
     mix_columns(s);
 }
@@ -143,13 +127,13 @@ fn xtime(a: u8) -> u8 {
 }
 
 fn mix_columns(s: &mut [[u8; 4]; 4]) {
-    for r in 0..4 {
-        let t = s[r][0] ^ s[r][1] ^ s[r][2] ^ s[r][3];
-        let u = s[r][0];
-        s[r][0] ^= t ^ xtime(s[r][0] ^ s[r][1]);
-        s[r][1] ^= t ^ xtime(s[r][1] ^ s[r][2]);
-        s[r][2] ^= t ^ xtime(s[r][2] ^ s[r][3]);
-        s[r][3] ^= t ^ xtime(s[r][3] ^ u);
+    for row in s.iter_mut() {
+        let t = row[0] ^ row[1] ^ row[2] ^ row[3];
+        let u = row[0];
+        row[0] ^= t ^ xtime(row[0] ^ row[1]);
+        row[1] ^= t ^ xtime(row[1] ^ row[2]);
+        row[2] ^= t ^ xtime(row[2] ^ row[3]);
+        row[3] ^= t ^ xtime(row[3] ^ u);
     }
 }
 
@@ -202,11 +186,11 @@ fn decrypt_block(km: &[[u8; 16]; N_ROUNDS + 1], ciphertext: &[u8; 16]) -> [u8; 1
 /// Decrypt `ciphertext` using AES-ECB (each 16-byte block independently).
 /// Returns an error if the length is not a multiple of 16.
 fn decrypt_ecb(km: &[[u8; 16]; N_ROUNDS + 1], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-    if ciphertext.len() % 16 != 0 {
+    if !ciphertext.len().is_multiple_of(16) {
         return Err("ciphertext length is not a multiple of 16".to_string());
     }
     let mut out = Vec::with_capacity(ciphertext.len());
-    for chunk in ciphertext.chunks_exact(16) {
+    for chunk in ciphertext.as_chunks::<16>().0 {
         let mut block = [0u8; 16];
         block.copy_from_slice(chunk);
         out.extend_from_slice(&decrypt_block(km, &block));

@@ -169,7 +169,6 @@ pub struct ValidateFiles {
     base_path: PathBuf,
     entries: Vec<(String, String)>,
     index: usize,
-    hash_type: String,
     large_file_threshold: u64,
     case_insensitive: bool,
 }
@@ -198,7 +197,6 @@ impl ValidateFiles {
             base_path: PathBuf::from(base_path),
             entries: filelist.to_vec(),
             index: 0,
-            hash_type,
             large_file_threshold: large_file_threshold.unwrap_or(LARGE_FILE_THRESHOLD),
             case_insensitive,
         })
@@ -269,7 +267,7 @@ impl Iterator for ValidateFiles {
                             Ok(n) => {
                                 hasher.update(&buf[..n]);
                                 bytes_read += n as u64;
-                                if show_progress && interval > 0 && i % interval == 0 {
+                                if show_progress && interval > 0 && i.is_multiple_of(interval) {
                                     let pos = bytes_read as f64;
                                     let perc = (pos / size as f64) * 100.0;
                                     let elapsed = start_time.elapsed().as_secs_f64();
@@ -359,8 +357,10 @@ impl LockedJSONData {
     /// the JSON file at lock_file if it exists.
     pub fn new(lock_file: &str) -> Result<Self> {
         let lock_path = format!("{lock_file}.lock");
+        // lock file: never truncate; mirrors Python filelock
         let lock = fs::File::options()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path)?;

@@ -124,6 +124,7 @@ pub struct DLWorker {
     shm: ShmBuffer,
     max_retries: usize,
     dl_timeout: Duration,
+    #[allow(dead_code)] // Intentionally kept: mirrors Python's BindingHTTPAdapter pass-through (reqwest cannot bind source addresses)
     bind_addr: Option<BindingHTTPAdapter>,
     secrets: HashMap<String, String>,
     client: Client,
@@ -150,7 +151,7 @@ impl DLWorker {
             .user_agent(user_agent)
             .build()
             .expect("failed to build reqwest client for DLWorker");
-        let bind = bind_addr.map(|addr| BindingHTTPAdapter::new(addr));
+        let bind = bind_addr.map(BindingHTTPAdapter::new);
         if let Some(adapter) = &bind {
             adapter.init_poolmanager();
         }
@@ -439,7 +440,6 @@ impl FileWorker {
             let j = match self.q.recv_timeout(Duration::from_secs(10)) {
                 Ok(FileQueueItem::Task(task)) => task,
                 Ok(FileQueueItem::Terminate(_)) => {
-                    current_file = None;
                     debug!("Worker received termination signal, shutting down...");
                     let _ = self.o_q.send(FileQueueOutput::Terminate(TerminateWorkerTask));
                     break;
@@ -455,7 +455,7 @@ impl FileWorker {
             // join, then the optional case-insensitive directory search.
             let path = Path::new(&j.filename);
             let dir_part = path.parent().unwrap_or_else(|| Path::new(""));
-            let file_name = path.file_name().unwrap_or_else(|| path.as_os_str());
+            let file_name = path.file_name().unwrap_or(path.as_os_str());
             let mut file_dir = self.base_path.join(dir_part);
             if self.case_insensitive {
                 let dir_str = file_dir.to_string_lossy().into_owned();
@@ -609,7 +609,7 @@ impl FileWorker {
             match current_file.as_mut() {
                 None => {
                     warn!("Write task without an open file: {}", j.filename);
-                    write_err = Some(io::Error::new(io::ErrorKind::Other, "no open file"));
+                    write_err = Some(io::Error::other("no open file"));
                 }
                 Some(file) => {
                     if let Some(seg) = &j.shared_memory {

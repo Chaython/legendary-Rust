@@ -37,8 +37,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use log::{debug, error, info, warn};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
-use std::fmt::Write as _;
-use std::io::{self, BufRead, ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::core::LegendaryCore;
@@ -1410,12 +1409,12 @@ impl LegendaryCLI {
         };
 
         // cli.py:233-238: sort games and dlc by name (stable, as Python sorted)
-        games.sort_by(|a, b| a.app_title.to_lowercase().cmp(&b.app_title.to_lowercase()));
+        games.sort_by_key(|a| a.app_title.to_lowercase());
         for (citem_id, list) in dlc_list.iter_mut() {
             if let Some(na) = na_dlcs.get(citem_id) {
                 list.extend(na.iter().cloned());
             }
-            list.sort_by(|a, b| a.app_title.to_lowercase().cmp(&b.app_title.to_lowercase()));
+            list.sort_by_key(|a| a.app_title.to_lowercase());
         }
 
         // cli.py:240-247: csv/tsv output
@@ -1468,7 +1467,7 @@ impl LegendaryCLI {
                 version.unwrap_or("None")
             );
             // cli.py:262-272: games managed through a third-party store
-            if version.map_or(true, |v| v.is_empty()) {
+            if version.is_none_or(|v| v.is_empty()) {
                 if game.is_origin_game() {
                     let command = format!("legendary launch --origin {}", game.app_name);
                     println!(
@@ -1509,7 +1508,7 @@ impl LegendaryCLI {
                             dlc.app_name,
                             dlc_version.unwrap_or("None")
                         );
-                        if dlc_version.map_or(true, |v| v.is_empty()) {
+                        if dlc_version.is_none_or(|v| v.is_empty()) {
                             println!(
                                 "   ! This DLC is either included in the base game, or not available for {}",
                                 platform
@@ -1548,7 +1547,7 @@ impl LegendaryCLI {
 
         // cli.py:301-302
         let mut games = self.core.get_installed_list(true);
-        games.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        games.sort_by_key(|a| a.title.to_lowercase());
 
         // cli.py:304-311
         let mut versions: HashMap<String, String> = HashMap::new();
@@ -1624,7 +1623,7 @@ impl LegendaryCLI {
         // cli.py:326-337: split DLCs off the list and group by main game
         let mut installed_dlcs: HashMap<String, Vec<InstalledGame>> = HashMap::new();
         let mut base_games: Vec<InstalledGame> = Vec::new();
-        for mut game in games {
+        for game in games {
             if !game.is_dlc {
                 base_games.push(game);
                 continue;
@@ -1744,10 +1743,7 @@ impl LegendaryCLI {
             println!("You must provide either a manifest url/path or app name!");
             return Ok(());
         }
-        let app_name = match &args.app_name {
-            Some(name) => Some(self.resolve_aliases(name)),
-            None => None,
-        };
+        let app_name = args.app_name.as_ref().map(|name| self.resolve_aliases(name));
         let app_name = app_name.as_deref().unwrap_or("");
 
         // cli.py:372-389: fetch the manifest data
@@ -1800,7 +1796,7 @@ impl LegendaryCLI {
 
         // cli.py:395-396
         let mut files = manifest.file_manifest_list.elements;
-        files.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));
+        files.sort_by_key(|a| a.filename.to_lowercase());
 
         // cli.py:398-401: an empty --install-tag keeps only tagless files
         match &args.install_tag {
@@ -1994,8 +1990,7 @@ impl LegendaryCLI {
         // cli.py:491-592: evaluate the current save state for each game
         for mut igame in igames {
             let game = self.core.get_game(&igame.app_name, false, None)?;
-            let supports_cloud_saves = game.as_ref().map_or(
-                false,
+            let supports_cloud_saves = game.as_ref().is_some_and(
                 |game| game.supports_cloud_saves() || game.supports_mac_cloud_saves(),
             );
             if !supports_cloud_saves {
@@ -2110,12 +2105,11 @@ impl LegendaryCLI {
                     continue;
                 }
 
-                if !self.yes && !args.force_download {
-                    if !get_boolean_choice("Download cloud save?", true).unwrap_or(false) {
+                if !self.yes && !args.force_download
+                    && !get_boolean_choice("Download cloud save?", true).unwrap_or(false) {
                         info!("Not downloading...");
                         continue;
                     }
-                }
 
                 info!("Downloading remote savegame...");
                 // Python indexes latest_save here (KeyError when there is no
@@ -2155,12 +2149,11 @@ impl LegendaryCLI {
                     continue;
                 }
 
-                if !self.yes && !args.force_upload {
-                    if !get_boolean_choice("Upload local save?", true).unwrap_or(false) {
+                if !self.yes && !args.force_upload
+                    && !get_boolean_choice("Upload local save?", true).unwrap_or(false) {
                         info!("Not uploading...");
                         continue;
                     }
-                }
                 info!("Uploading local savegame...");
                 self.core.upload_save(
                     &igame.app_name,
@@ -2266,7 +2259,7 @@ impl LegendaryCLI {
 
         // cli.py:606-612: a launchable addon launches its base game instead.
         let mut igame = self.core.get_installed_game(&app_name, false);
-        if igame.as_ref().map_or(true, |game| game.executable.is_empty()) {
+        if igame.as_ref().is_none_or(|game| game.executable.is_empty()) {
             if let Some(game) = self.core.get_game(&app_name, false, None)? {
                 if game.is_launchable_addon() {
                     // cli.py:611 raises KeyError when the chain is missing.
@@ -2470,7 +2463,7 @@ impl LegendaryCLI {
         let mut crossover_wine = false;
         if let Some(cx_bottle) = full_env.get("CX_BOTTLE").cloned() {
             let uses_crossover = params.launch_command.iter().any(|part| {
-                part.as_str().map_or(false, |text| text.contains("SharedSupport/CrossOver"))
+                part.as_str().is_some_and(|text| text.contains("SharedSupport/CrossOver"))
             });
             if uses_crossover {
                 full_env.remove("WINEPREFIX");
@@ -2881,7 +2874,7 @@ impl LegendaryCLI {
         let platform_label = platform.clone().unwrap_or_else(|| "None".to_string());
         let platform_available = platform
             .as_deref()
-            .map_or(false, |value| game.asset_infos.contains_key(value));
+            .is_some_and(|value| game.asset_infos.contains_key(value));
         if !platform_available {
             if !no_install {
                 let fallback_enabled = self
@@ -2890,7 +2883,7 @@ impl LegendaryCLI {
                     .config
                     .get("Legendary", "install_platform_fallback")
                     .and_then(|value| strtobool(&value).ok())
-                    .map_or(true, |value| value == 1);
+                    .is_none_or(|value| value == 1);
                 if fallback_enabled {
                     warn!("App has no asset for platform {:?}, falling back to {:?}.", platform_label, "Windows");
                     platform = Some("Windows".to_string());
@@ -2981,8 +2974,7 @@ impl LegendaryCLI {
             .lgd
             .config
             .get(&game.app_name, "disable_sdl")
-            .and_then(|value| strtobool(&value).ok())
-            .map_or(false, |value| value == 1);
+            .and_then(|value| strtobool(&value).ok()) == Some(1);
 
         // cli.py:946-959: config flag management.
         if config_disable_sdl && args.reset_sdl && !args.disable_sdl {
@@ -3010,7 +3002,7 @@ impl LegendaryCLI {
             if !self.core.is_installed(&game.app_name) || config_tags.is_none() || args.reset_sdl {
                 let sdl_data = self.core.get_sdl_data(&sdl_name, platform.as_deref())?;
                 // cli.py:964: a falsy (empty) dict means no data.
-                let sdl_data = sdl_data.filter(|data| data.as_object().map_or(false, |object| !object.is_empty()));
+                let sdl_data = sdl_data.filter(|data| data.as_object().is_some_and(|object| !object.is_empty()));
                 if let Some(sdl_data) = sdl_data {
                     if args.skip_sdl {
                         install_tag = vec![String::new()];
@@ -3261,7 +3253,7 @@ impl LegendaryCLI {
 
             // cli.py:1101-1103
             let postinstall = self.core.install_game(&mut igame)?;
-            if postinstall.as_object().map_or(false, |object| !object.is_empty()) {
+            if postinstall.as_object().is_some_and(|object| !object.is_empty()) {
                 self.handle_postinstall(&postinstall, &igame, yes)?;
             }
 
@@ -3280,11 +3272,10 @@ impl LegendaryCLI {
                 println!("\nYou can manually install these later by running this command with the DLC's app name.");
 
                 let mut install_dlcs = true;
-                if !yes && !args.with_dlcs {
-                    if !get_boolean_choice("Do you wish to automatically install DLCs?", true).unwrap_or(false) {
+                if !yes && !args.with_dlcs
+                    && !get_boolean_choice("Do you wish to automatically install DLCs?", true).unwrap_or(false) {
                         install_dlcs = false;
                     }
-                }
 
                 if install_dlcs {
                     // cli.py:1119-1124: Python sets args.yes/args.app_name
@@ -3293,16 +3284,16 @@ impl LegendaryCLI {
                         self.install_game_impl(args, &dlc.app_name, true)?;
                     }
                 } else {
-                    println!("");
+                    println!();
                 }
             }
 
             // cli.py:1128-1133
             if (game.supports_cloud_saves() || game.supports_mac_cloud_saves()) && !game.is_dlc() {
                 info!(
-                    "This game supports cloud saves, syncing is handled by the {:?} command. To download saves for this game run {:?}",
+                    "This game supports cloud saves, syncing is handled by the {:?} command. To download saves for this game run \"legendary sync-saves {}\"",
                     "sync-saves",
-                    format!("legendary sync-saves {}", app_name)
+                    app_name
                 );
             }
 
@@ -3367,8 +3358,8 @@ impl LegendaryCLI {
         let req_args = postinstall.get("args").and_then(Value::as_str).unwrap_or("");
 
         println!("\nThis game lists the following prerequisites to be installed:");
-        println!("- {}: {}", name, format!("{} {}", req_path, req_args));
-        println!("");
+        println!("- {}: {} {}", name, req_path, req_args);
+        println!();
 
         if cfg!(windows) {
             let choice = if skip_prereqs {
@@ -3380,7 +3371,7 @@ impl LegendaryCLI {
                 let mut line = String::new();
                 let _ = io::stdin().read_line(&mut line);
                 let choice = line.to_lowercase().chars().next().unwrap_or('n');
-                println!("");
+                println!();
                 choice
             };
 
@@ -3437,9 +3428,9 @@ impl LegendaryCLI {
     fn invoked_install_subcommand() -> Option<String> {
         const INSTALL_COMMANDS: [&str; 4] = ["install", "download", "update", "repair"];
         const VALUE_FLAGS: [&str; 4] = ["-c", "--config-file", "-A", "--api-timeout"];
-        let mut args = std::env::args().skip(1);
+        let args = std::env::args().skip(1);
         let mut skip_next = false;
-        while let Some(arg) = args.next() {
+        for arg in args {
             if skip_next {
                 skip_next = false;
                 continue;
@@ -3717,7 +3708,7 @@ impl LegendaryCLI {
         manifest
             .file_manifest_list
             .elements
-            .sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));
+            .sort_by_key(|a| a.filename.to_lowercase());
 
         // cli.py:1280-1289: build the (filename, hash) list, optionally
         // filtered by the per-game install_tags config value.
@@ -3815,8 +3806,8 @@ impl LegendaryCLI {
             }
         }
 
-        print!(
-            "Verification progress: {}/{} ({:.1}%) [{:.1} MiB/s]\t\n",
+        println!(
+            "Verification progress: {}/{} ({:.1}%) [{:.1} MiB/s]\t",
             num, total, percentage, speed
         );
         let _ = io::stdout().flush();
@@ -4040,8 +4031,8 @@ impl LegendaryCLI {
             if !dlcs.is_empty() {
                 info!("Found {} items of DLC that could be imported.", dlcs.len());
                 let mut import_dlc = true;
-                if !self.yes && !args.with_dlcs {
-                    if !get_boolean_choice(
+                if !self.yes && !args.with_dlcs
+                    && !get_boolean_choice(
                         "Do you wish to automatically attempt to import all DLCs?",
                         true,
                     )
@@ -4049,7 +4040,6 @@ impl LegendaryCLI {
                     {
                         import_dlc = false;
                     }
-                }
 
                 if import_dlc {
                     for dlc in &dlcs {
@@ -4125,7 +4115,7 @@ impl LegendaryCLI {
         }
 
         // cli.py:1473-1476: require game metadata
-        if self.core.lgd.assets().map_or(true, |assets| assets.is_empty()) {
+        if self.core.lgd.assets().is_none_or(|assets| assets.is_empty()) {
             error!(
                 "Legendary is missing game metadata, please login (if not already) and use the {:?} command to fetch necessary information to set-up syncing.",
                 "status"
@@ -4375,7 +4365,7 @@ impl LegendaryCLI {
 
         // cli.py:1612-1616
         let user_name = match self.core.lgd.userdata() {
-            Some(userdata) if userdata.as_object().map_or(false, |obj| !obj.is_empty()) => {
+            Some(userdata) if userdata.as_object().is_some_and(|obj| !obj.is_empty()) => {
                 userdata
                     .get("displayName")
                     .and_then(Value::as_str)
@@ -4817,7 +4807,7 @@ impl LegendaryCLI {
                         if owned_entitlements.contains(entitlement_name) {
                             owned_dlc.push((installable, None, title, dlc_id));
                         } else if let Some(release_info) = installable.as_ref() {
-                            if release_info.as_array().map_or(false, |arr| !arr.is_empty()) {
+                            if release_info.as_array().is_some_and(|arr| !arr.is_empty()) {
                                 let dlc_app_name = release_info
                                     .get(0)
                                     .and_then(|first| first.get("appId"))
@@ -4845,7 +4835,7 @@ impl LegendaryCLI {
                         let installable_truthy = installable
                             .as_ref()
                             .and_then(|v| v.as_array())
-                            .map_or(false, |arr| !arr.is_empty());
+                            .is_some_and(|arr| !arr.is_empty());
                         if installable_truthy {
                             // Python f'App name: {dlc_app_name}, ...' renders a
                             // missing app name as the literal None (str(None)).
@@ -4951,11 +4941,11 @@ impl LegendaryCLI {
                 if let Some(dlc_list) = game_metadata.get("dlcItemList").and_then(Value::as_array) {
                     for dlc in dlc_list {
                         let release_info = dlc.get("releaseInfo").and_then(Value::as_array);
-                        if release_info.map_or(true, |arr| arr.is_empty()) {
+                        if release_info.is_none_or(|arr| arr.is_empty()) {
                             continue;
                         }
                         let dlc_app_name = release_info
-                            .and_then(|arr| arr.get(0))
+                            .and_then(|arr| arr.first())
                             .and_then(|first| first.get("appId"))
                             .and_then(Value::as_str)
                             .unwrap_or_default()
@@ -5432,7 +5422,7 @@ impl LegendaryCLI {
                     return Ok(());
                 };
                 let app_name = self.core.lgd.config.get("Legendary.aliases", old_alias);
-                if app_name.as_deref().map_or(true, |value| value.is_empty()) {
+                if app_name.as_deref().is_none_or(|value| value.is_empty()) {
                     // cli.py:1997 prints app_name (None/empty), not old_alias.
                     let shown = app_name.as_deref().unwrap_or("None");
                     error!("Invalid old alias: {:?}", shown);
@@ -5457,7 +5447,7 @@ impl LegendaryCLI {
                     .ini
                     .get_map_ref()
                     .get("legendary.aliases")
-                    .map_or(false, |section| section.contains_key(&alias.to_lowercase()));
+                    .is_some_and(|section| section.contains_key(&alias.to_lowercase()));
                 if !has_option {
                     // cli.py:2005 prints args.alias (usually None), not the alias.
                     let shown = args.alias.as_deref().unwrap_or("None");
@@ -5708,7 +5698,7 @@ impl LegendaryCLI {
                     let owned = dlc_data
                         .get("entitlementName")
                         .and_then(Value::as_str)
-                        .map_or(false, |name| owned_entitlements.contains(name));
+                        .is_some_and(|name| owned_entitlements.contains(name));
                     if !owned {
                         continue;
                     }
@@ -5739,7 +5729,7 @@ impl LegendaryCLI {
                     }
                     if dlc_game
                         .partner_link_id()
-                        .map_or(false, |id| redeemed.contains(&id))
+                        .is_some_and(|id| redeemed.contains(&id))
                     {
                         continue;
                     }
@@ -5751,7 +5741,7 @@ impl LegendaryCLI {
                 }
                 if game
                     .partner_link_id()
-                    .map_or(false, |id| redeemed.contains(&id))
+                    .is_some_and(|id| redeemed.contains(&id))
                 {
                     activated += 1;
                     continue;
@@ -5768,7 +5758,7 @@ impl LegendaryCLI {
             // cli.py:2125-2127: sorted for display only
             info!("Found {} game(s) to redeem:", uplay_games.len());
             let mut display_games = uplay_games.clone();
-            display_games.sort_by(|a, b| a.app_title.to_lowercase().cmp(&b.app_title.to_lowercase()));
+            display_games.sort_by_key(|a| a.app_title.to_lowercase());
             for game in &display_games {
                 info!(" - {}", game.app_title);
             }
@@ -6153,14 +6143,13 @@ impl LegendaryCLI {
                 return Ok(());
             }
 
-            if !self.yes {
-                if !get_boolean_choice("Do you want to uninstall the overlay?", false)
+            if !self.yes
+                && !get_boolean_choice("Do you want to uninstall the overlay?", false)
                     .unwrap_or(false)
                 {
                     println!("Aborting...");
                     return Ok(());
                 }
-            }
 
             info!("Deleting overlay installation...");
             self.core.remove_overlay_install()?;
@@ -6209,14 +6198,13 @@ impl LegendaryCLI {
                 ares.dl_size as f64 / 1024.0 / 1024.0
             );
 
-            if !self.yes {
-                if !get_boolean_choice("Do you want to install the overlay?", true)
+            if !self.yes
+                && !get_boolean_choice("Do you want to install the overlay?", true)
                     .unwrap_or(false)
                 {
                     println!("Aborting...");
                     return Ok(());
                 }
-            }
 
             // cli.py:2394-2403: run the downloader (dlm.run stands in for
             // logging_queue/start/join).
@@ -6519,14 +6507,13 @@ impl LegendaryCLI {
                     ares.dl_size as f64 / 1024.0 / 1024.0
                 );
 
-                if !self.yes {
-                    if !get_boolean_choice("Do you want to download the selected bottle?", true)
+                if !self.yes
+                    && !get_boolean_choice("Do you want to download the selected bottle?", true)
                         .unwrap_or(false)
                     {
                         println!("Aborting...");
                         return Ok(());
                     }
-                }
 
                 match dlm.run() {
                     Err(err) => {
@@ -6545,8 +6532,7 @@ impl LegendaryCLI {
         }
 
         // cli.py:2582-2613: select the bottle.
-        let mut crossover_bottle = args.crossover_bottle.clone();
-        if bottles.len() > 1 && forced_selection.is_none() {
+        let crossover_bottle = if bottles.len() > 1 && forced_selection.is_none() {
             println!("\nFound multiple CrossOver bottles, please select one:");
 
             let default_choice = if bottles.iter().any(|existing| existing == "Legendary") {
@@ -6589,16 +6575,16 @@ impl LegendaryCLI {
             };
             // Empty line just to make the output look a little less crammed.
             println!();
-            crossover_bottle = Some(bottles[(choice - 1) as usize].clone());
+            Some(bottles[(choice - 1) as usize].clone())
         } else if bottles.len() == 1 && forced_selection.is_none() {
             info!("Found only one bottle: {}", bottles[0]);
-            crossover_bottle = Some(bottles[0].clone());
+            Some(bottles[0].clone())
         } else if let Some(selection) = forced_selection {
-            crossover_bottle = Some(selection);
+            Some(selection)
         } else {
             error!("No Bottles found, see https://legendary.gl/crossover-setup for setup instructions.");
             return Ok(());
-        }
+        };
 
         // cli.py:2615-2617
         let crossover_app_value = crossover_app.as_deref().unwrap_or_default();
@@ -6914,7 +6900,7 @@ fn first_registry_overlay_path(reg_paths: &HashMap<String, Vec<String>>) -> Stri
 fn json_array_contains(value: Option<&Value>, needle: &str) -> bool {
     value
         .and_then(Value::as_array)
-        .map_or(false, |items| {
+        .is_some_and(|items| {
             items.iter().any(|item| item.as_str() == Some(needle))
         })
 }

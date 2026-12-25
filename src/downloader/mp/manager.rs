@@ -51,7 +51,7 @@ use crate::downloader::mp::workers::{
 };
 use crate::models::downloading::{
     AnalysisResult, ChunkTask, DownloaderTask, DownloaderTaskResult, FileTask,
-    SharedMemorySegment, TaskFlags, TerminateWorkerTask, UIUpdate, WriterTask, WriterTaskResult,
+    SharedMemorySegment, TaskFlags, TerminateWorkerTask, UIUpdate, WriterTask,
 };
 use crate::models::manifest::{CDL, FileManifest, Manifest, ManifestComparison};
 
@@ -256,10 +256,12 @@ impl DLManager {
         file_install_tag: Option<Vec<String>>,
         processing_optimization: bool,
     ) -> Result<AnalysisResult> {
-        let mut analysis_res = AnalysisResult::default();
-        analysis_res.install_size = manifest.file_manifest_list.elements.iter().map(|fm| fm.file_size as i64).sum();
-        analysis_res.biggest_chunk = manifest.chunk_data_list.elements.iter().map(|c| c.window_size as i64).max().unwrap_or_default();
-        analysis_res.biggest_file_size = manifest.file_manifest_list.elements.iter().map(|fm| fm.file_size as i64).max().unwrap_or_default();
+        let mut analysis_res = AnalysisResult {
+            install_size: manifest.file_manifest_list.elements.iter().map(|fm| fm.file_size as i64).sum(),
+            biggest_chunk: manifest.chunk_data_list.elements.iter().map(|c| c.window_size as i64).max().unwrap_or_default(),
+            biggest_file_size: manifest.file_manifest_list.elements.iter().map(|fm| fm.file_size as i64).max().unwrap_or_default(),
+            ..Default::default()
+        };
         let is_1mib = analysis_res.biggest_chunk == 1024 * 1024;
         dlm_debug!("Biggest chunk size: {} bytes (== 1 MiB? {})", analysis_res.biggest_chunk, is_1mib);
 
@@ -269,7 +271,7 @@ impl DLManager {
         // The crate lazy getters need &mut self; Python shares references,
         // Rust ownership requires owned copies.
         let mut fml = manifest.file_manifest_list.clone();
-        let mut cdl = manifest.chunk_data_list.clone();
+        let cdl = manifest.chunk_data_list.clone();
         let mut old_fml = old_manifest.map(|m| m.file_manifest_list.clone());
         let any_filter = file_prefix_filter.is_some() || file_exclude_filter.is_some() || file_install_tag.is_some();
 
@@ -1018,7 +1020,6 @@ impl DLManager {
                     shared_memory: res_shm,
                     old_file: ct.chunk_file.clone(),
                     cache_file: None,
-                    ..Default::default()
                 };
                 dlm_debug!("Adding {} to writer queue", ct.chunk_guid);
                 let mut sent = false;
@@ -1133,8 +1134,8 @@ impl DLManager {
     #[allow(clippy::too_many_arguments)]
     pub fn fw_results_handler(
         running: Arc<AtomicBool>,
-        mut writer_result_q: Receiver<FileQueueOutput>,
-        mut sms: Arc<Mutex<VecDeque<SharedMemorySegment>>>,
+        writer_result_q: Receiver<FileQueueOutput>,
+        sms: Arc<Mutex<VecDeque<SharedMemorySegment>>>,
         shm_cond: Arc<WaitCond>,
         resume_file: Option<PathBuf>,
         hash_map: HashMap<String, String>,

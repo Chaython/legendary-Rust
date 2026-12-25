@@ -81,7 +81,7 @@ impl JSONManifest {
         let mut _m = Self::read(manifest)?;
         let mut tmp = _m.json_data.take()
             .ok_or_else(|| anyhow!("JSON manifest has no json data"))?;
-        let mut tmp_obj = tmp
+        let tmp_obj = tmp
             .as_object_mut()
             .ok_or_else(|| anyhow!("JSON manifest root is not an object"))?;
 
@@ -90,9 +90,9 @@ impl JSONManifest {
         out.stored_as = _m.stored_as;
         out.data = Vec::new();
 
-        out.meta = JSONManifestMeta::read(&mut tmp_obj)?;
-        out.chunk_data_list = JSONCDL::read(&mut tmp_obj, _m.version)?;
-        out.file_manifest_list = JSONFML::read(&mut tmp_obj)?;
+        out.meta = JSONManifestMeta::read(tmp_obj)?;
+        out.chunk_data_list = JSONCDL::read(tmp_obj, _m.version)?;
+        out.file_manifest_list = JSONFML::read(tmp_obj)?;
 
         out.custom_fields = CustomFields::new();
         if let Some(Value::Object(cf)) = tmp_obj.remove("CustomFields") {

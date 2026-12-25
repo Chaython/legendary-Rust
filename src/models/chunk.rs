@@ -25,7 +25,7 @@ use crate::utils::rolling_hash::get_hash;
 use anyhow::{bail, Result};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, Write};
 
 /// Magic value identifying Epic's chunk binary format.
 pub const HEADER_MAGIC: u32 = 0xB1FE_3AA2;
@@ -91,7 +91,7 @@ impl Chunk {
     pub fn new() -> Self {
         let mut chunk = Self::default();
         let n = GUID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        chunk.guid = [n as u32, (n >> 32) as u32, 0x5EED_5EED, 0xC0FF_EE];
+        chunk.guid = [n as u32, (n >> 32) as u32, 0x5EED_5EED, 0x00C0_FFEE];
         chunk
     }
 
@@ -485,13 +485,13 @@ fn shift_rows(s: &mut [[u8; 4]; 4]) {
 }
 
 fn mix_columns(s: &mut [[u8; 4]; 4]) {
-    for r in 0..4 {
-        let t = s[r][0] ^ s[r][1] ^ s[r][2] ^ s[r][3];
-        let u = s[r][0];
-        s[r][0] ^= t ^ xtime(s[r][0] ^ s[r][1]);
-        s[r][1] ^= t ^ xtime(s[r][1] ^ s[r][2]);
-        s[r][2] ^= t ^ xtime(s[r][2] ^ s[r][3]);
-        s[r][3] ^= t ^ xtime(s[r][3] ^ u);
+    for row in s.iter_mut() {
+        let t = row[0] ^ row[1] ^ row[2] ^ row[3];
+        let u = row[0];
+        row[0] ^= t ^ xtime(row[0] ^ row[1]);
+        row[1] ^= t ^ xtime(row[1] ^ row[2]);
+        row[2] ^= t ^ xtime(row[2] ^ row[3]);
+        row[3] ^= t ^ xtime(row[3] ^ u);
     }
 }
 
@@ -525,6 +525,7 @@ fn encrypt_block(km: &[[u8; 16]; AES_N_ROUNDS + 1], block: &[u8; 16]) -> [u8; 16
     let mut s = bytes2matrix(block);
     let k0 = bytes2matrix(&km[0]);
     add_round_key(&mut s, &k0);
+    #[allow(clippy::needless_range_loop)] // round number `r` is the AES round constant index into `km`, non-trivial
     for r in 1..=AES_N_ROUNDS - 1 {
         sub_bytes(&mut s);
         shift_rows(&mut s);
@@ -553,8 +554,7 @@ fn inc32(block: &[u8; 16]) -> [u8; 16] {
 fn gf_mul(a: &[u8; 16], b: &[u8; 16]) -> [u8; 16] {
     let mut z = [0u8; 16];
     let mut v = *a;
-    for i in 0..16 {
-        let mut byte = b[i];
+    for &(mut byte) in b.iter() {
         for _ in 0..8 {
             if byte & 0x80 != 0 {
                 for j in 0..16 { z[j] ^= v[j]; }
@@ -575,9 +575,9 @@ fn ghash(h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
     let mut buf = [0u8; 16];
     let mut process = |data: &[u8]| {
         for chunk in data.chunks(16) {
-            for i in 0..chunk.len() { buf[i] = chunk[i]; }
-            for i in chunk.len()..16 { buf[i] = 0; }
-            for i in 0..16 { z[i] ^= buf[i]; }
+            buf[..chunk.len()].copy_from_slice(chunk);
+            buf[chunk.len()..].fill(0);
+            for (zi, bi) in z.iter_mut().zip(buf.iter()) { *zi ^= *bi; }
             z = gf_mul(&z, h);
         }
     };

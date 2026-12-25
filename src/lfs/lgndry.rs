@@ -39,6 +39,7 @@ use crate::utils::env::is_windows_mac_or_pyi;
 /// `FILELOCK_DEBUG = False` in Python; kept as a constant so the name and
 /// the logging behaviour stay recognizable. The Rust `log` crate replaces
 /// filelock's own logger, so there is nothing to silence here.
+#[allow(dead_code)] // Kept as a reference constant mirroring Python's FILELOCK_DEBUG flag
 const FILELOCK_DEBUG: bool = false;
 
 #[derive(Debug, Error)]
@@ -301,22 +302,20 @@ impl LGDLFS {
             return self._assets.as_ref();
         }
         let mut map = HashMap::new();
-        match read_json_logged(self.path.join("assets.json"), "Failed to load assets data") {
-            Some(tmp) => {
-                if let Some(object) = tmp.as_object() {
-                    for (platform, values) in object {
-                        if let Some(arr) = values.as_array() {
-                            let mut vec = Vec::new();
-                            for item in arr {
-                                vec.push(GameAsset::from_json(item));
-                            }
-                            map.insert(platform.clone(), vec);
+        {
+            let tmp = read_json_logged(self.path.join("assets.json"), "Failed to load assets data")?;
+            if let Some(object) = tmp.as_object() {
+                for (platform, values) in object {
+                    if let Some(arr) = values.as_array() {
+                        let mut vec = Vec::new();
+                        for item in arr {
+                            vec.push(GameAsset::from_json(item));
                         }
+                        map.insert(platform.clone(), vec);
                     }
                 }
-                self._assets = Some(map);
             }
-            None => return None,
+            self._assets = Some(map);
         }
         self._assets.as_ref()
     }
@@ -366,7 +365,7 @@ impl LGDLFS {
     /// the `compress=True` default of `Manifest.write`.
     pub fn save_manifest(&self, app_name: &str, manifest: &mut Manifest, version: &str, platform: Option<&str>) -> Result<()> {
         let data = manifest.write_to_vec(true).map_err(|e| {
-            Error::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            Error::Io(std::io::Error::other(e.to_string()))
         })?;
         let path = self.manifest_filename(app_name, version, platform);
         let mut file = File::create(path)?;
@@ -488,8 +487,10 @@ impl LGDLFS {
             return true;
         }
         let lock_path = format!("{}.lock", self.installed_path.display());
+        // lock file: never truncate; mirrors Python filelock
         match fs::File::options()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path) {
@@ -497,10 +498,7 @@ impl LGDLFS {
                 Ok(()) => {
                     self._installed_lock = Some(lock);
                     // reload data in case it has been updated elsewhere
-                    match read_json_logged(self.installed_path.clone(), "Failed to load installed game data") {
-                        Some(data) => self._installed = Some(data),
-                        None => {},
-                    }
+                    if let Some(data) = read_json_logged(self.installed_path.clone(), "Failed to load installed game data") { self._installed = Some(data) }
                     true
                 }
                 Err(_) => false,
@@ -516,7 +514,7 @@ impl LGDLFS {
         self._installed
             .as_ref()
             .and_then(|data| data.get(app_name))
-            .map(|data| InstalledGame::from_json(data))
+            .map(InstalledGame::from_json)
     }
 
     pub fn set_installed_game(&mut self, app_name: &str, install_info: &InstalledGame) -> Result<()> {
@@ -596,6 +594,7 @@ impl LGDLFS {
     }
 
     pub fn get_cached_version(&mut self) -> &Value {
+        #[allow(clippy::unnecessary_unwrap)] // cached value is guaranteed Some by the is_some check above
         if self._update_info.is_some() {
             return self._update_info.as_ref().unwrap();
         }
@@ -643,6 +642,7 @@ impl LGDLFS {
     }
 
     pub fn get_cached_overlay_version(&mut self) -> &Value {
+        #[allow(clippy::unnecessary_unwrap)] // cached value is guaranteed Some by the is_some check above
         if self._overlay_update_info.is_some() {
             return self._overlay_update_info.as_ref().unwrap();
         }
@@ -738,7 +738,7 @@ impl LGDLFS {
                 if aliases.insert(alias.clone()) {
                     alias_map
                         .entry(app_name.clone())
-                        .or_insert_with(HashSet::new)
+                        .or_default()
                         .insert(alias);
                 } else {
                     collisions.insert(alias);

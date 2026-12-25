@@ -14,6 +14,7 @@
 //!   achievements list as compact RawJson text, mirroring Python storing the
 //!   parsed JSON sub-dicts verbatim while avoiding per-achievement Value trees.
 
+use log::warn;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -62,7 +63,13 @@ impl RawJson {
     /// the returned tree around for whole-library iteration (that would
     /// reintroduce the per-game Value-tree residency this type avoids).
     pub fn value(&self) -> serde_json::Value {
-        serde_json::from_str(&self.raw).unwrap_or(serde_json::Value::Null)
+        match serde_json::from_str(&self.raw) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("Failed to parse RawJson: {e}");
+                serde_json::Value::Null
+            }
+        }
     }
 
     /// Raw compact JSON text (for inspection/tests).
@@ -240,7 +247,7 @@ impl Achievements {
             achievement_sets: record
                 .get("achievementSets")
                 .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().cloned().collect())
+                .map(|arr| arr.to_vec())
                 .unwrap_or_default(),
             platinum_rarity: record
                 .get("platinumRarity")
@@ -261,7 +268,7 @@ impl Achievements {
             achievement_sets: value
                 .get("achievement_sets")
                 .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().cloned().collect())
+                .map(|arr| arr.to_vec())
                 .unwrap_or_default(),
             platinum_rarity: value
                 .get("platinum_rarity")
@@ -355,7 +362,7 @@ impl Game {
         metadata
             .get("customAttributes")
             .and_then(|v| v.get("CloudSaveFolder"))
-            .map_or(false, |v| !v.is_null())
+            .is_some_and(|v| !v.is_null())
     }
 
     pub fn supports_mac_cloud_saves(&self) -> bool {
@@ -363,7 +370,7 @@ impl Game {
         metadata
             .get("customAttributes")
             .and_then(|v| v.get("CloudSaveFolder_MAC"))
-            .map_or(false, |v| !v.is_null())
+            .is_some_and(|v| !v.is_null())
     }
 
     pub fn additional_command_line(&self) -> Option<String> {
