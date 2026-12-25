@@ -2,6 +2,8 @@
 //!
 //! Tiny HTTP client for api.legendary.gl status endpoints. Mirrors Python's requests.Session
 //! with a reqwest::blocking::Client (default User-Agent from the crate version).
+use std::time::Duration;
+
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::{header, IntoUrl};
 use serde_json::Value;
@@ -29,6 +31,7 @@ impl LGDAPI {
     pub fn new() -> Result<Self> {
         let client = Client::builder()
             .cookie_store(true)
+            .timeout(Duration::from_secs(10))
             .build()
             .map_err(Error::Reqwest)?;
         let os = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "Darwin" } else { "Linux" };

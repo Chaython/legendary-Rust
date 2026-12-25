@@ -345,11 +345,14 @@ pub fn get_dir_size(path: &str) -> u64 {
 /// in LockedJSONData::new and held until the instance is dropped. On drop, the
 /// JSON file is written back if the data changed (mirrors __exit__); write errors
 /// are logged instead of propagated.
+/// The last save error, if any, is stored in `last_save_error` and cleared on
+/// successful explicit `save()`.
 pub struct LockedJSONData {
     _lock: File,
     file_path: PathBuf,
     data: Option<Value>,
     initial_data: Option<Value>,
+    pub last_save_error: Option<String>,
 }
 
 impl LockedJSONData {
@@ -381,6 +384,7 @@ impl LockedJSONData {
             file_path,
             data,
             initial_data,
+            last_save_error: None,
         })
     }
 
@@ -401,12 +405,14 @@ impl LockedJSONData {
     }
 
     /// Write the data back to the JSON file if it changed. Called automatically on
-    /// Drop; call explicitly to surface write errors.
-    pub fn save(&self) -> Result<()> {
+    /// Drop; call explicitly to surface write errors. Clears `last_save_error` on
+    /// success and records it on failure.
+    pub fn save(&mut self) -> Result<()> {
         if self.data == self.initial_data {
+            self.last_save_error = None;
             return Ok(());
         }
-        match &self.data {
+        let result: Result<()> = match &self.data {
             Some(data) => {
                 let sorted = sort_json_keys(data);
                 let text = serde_json::to_string_pretty(&sorted)?;
@@ -423,13 +429,19 @@ impl LockedJSONData {
                 }
                 Ok(())
             }
+        };
+        match &result {
+            Ok(()) => self.last_save_error = None,
+            Err(e) => self.last_save_error = Some(e.to_string()),
         }
+        result
     }
 }
 
 impl Drop for LockedJSONData {
     fn drop(&mut self) {
         if let Err(e) = self.save() {
+            self.last_save_error = Some(e.to_string());
             error!("Failed to save locked JSON data {:?}: {:?}", self.file_path, e);
         }
     }

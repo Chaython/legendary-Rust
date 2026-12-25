@@ -170,6 +170,8 @@ pub enum CliCommand {
     CleanSaves(CleanSavesArgs),
     #[command(about = "Remove old temporary, metadata, and manifest files")]
     Cleanup(CleanupArgs),
+    #[command(about = "Generate shell completion scripts")]
+    Completions(CompletionsArgs),
     #[command(about = "Setup CrossOver for launching games (macOS only)")]
     Crossover(CrossoverArgs),
     #[command(about = "Download all cloud saves")]
@@ -219,6 +221,14 @@ pub enum CliCommand {
     // cli.py:2774-2775: hidden command with no help text
     #[command(hide = true)]
     GetToken(GetTokenArgs),
+}
+
+/// Generate shell completion scripts.
+#[derive(Args, Debug)]
+pub struct CompletionsArgs {
+    /// Shell to generate completions for (bash, zsh, fish, powershell, elvish)
+    #[arg(value_name = "<shell>")]
+    pub shell: clap_complete::Shell,
 }
 
 /// cli.py:3058-3064: mutually exclusive group with one store flag required.
@@ -814,6 +824,11 @@ pub struct LegendaryCLI {
 }
 
 impl LegendaryCLI {
+    /// Build the clap `Command` used for shell completion generation.
+    pub fn command() -> clap::Command {
+        Cli::command()
+    }
+
     /// Port of LegendaryCLI.__init__ (cli.py:62-65).
     pub fn new(override_config: Option<&str>, api_timeout: Option<f64>) -> Result<Self> {
         Ok(Self {
@@ -1237,6 +1252,14 @@ fn run() -> Result<()> {
         Some(CliCommand::DownloadSaves(args)) => cli_app.download_saves(args)?,
         Some(CliCommand::SyncSaves(args)) => cli_app.sync_saves(args)?,
         Some(CliCommand::CleanSaves(args)) => cli_app.clean_saves(args)?,
+        Some(CliCommand::Completions(args)) => {
+            clap_complete::generate(
+                args.shell,
+                &mut LegendaryCLI::command(),
+                "legendary",
+                &mut std::io::stdout(),
+            );
+        },
         Some(CliCommand::Verify(args)) => cli_app.verify_game(args, true, false, false)?,
         Some(CliCommand::Import(args)) => cli_app.import_game(args)?,
         Some(CliCommand::EglSync(args)) => cli_app.egs_sync(args)?,
