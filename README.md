@@ -31,6 +31,8 @@ it has to be run from a terminal (e.g. PowerShell)
 
 This project is a native Rust port of Legendary 0.21.1, not a wrapper around the Python code. The goal is an in-place replacement: the same CLI commands, configuration file formats, and wrapper-facing JSON structure, without requiring a Python runtime.
 
+Fork-specific additions: this fork adds features beyond upstream 0.21.1. Currently that is the `relocate` command (scan drive roots for installed games whose directory is missing, relocate the record to a found folder, or delete the game's records when nothing is found); everything else preserves upstream CLI, config-file, and JSON parity.
+
 The JSON output is schema-compatible rather than guaranteed byte-for-byte identical to Python. For example, Python escapes non-ASCII characters as `\uXXXX`, while Rust emits UTF-8 directly. Existing tools such as [Windows Maintenance Tool](https://github.com/Chaython/Windows-Maintenance-Tool) can consume the same fields and configuration files as the Python version.
 
 ### Benchmark
@@ -202,6 +204,7 @@ Commands:
     list-installed      List installed games
     list-saves          List available cloud saves
     move                Move specified app name to a new location
+    relocate            Scan drives for missing game folders and relocate or remove records
     status              Show legendary status information
     sync-saves          Sync cloud saves
     uninstall           Uninstall (delete) a game
@@ -583,6 +586,17 @@ optional arguments:
   -h, --help       show this help message and exit
   --skip-move      Only change legendary database, do not move files (e.g. if
                    already moved)
+
+
+Command: relocate (fork-specific; not present in upstream Python)
+usage: legendary relocate [OPTIONS] [App Name]
+
+Arguments:
+  [App Name]  Name of the app to relocate (optional; when omitted, every installed game with a missing directory is considered)
+
+Options:
+      --roots <PATH>  Drive roots or directories to scan, repeatable. Defaults to every existing drive root (A:\..=Z:\ on Windows) or to `/` plus the home directory on other platforms
+  -h, --help          Print help
 
 
 Command: status
