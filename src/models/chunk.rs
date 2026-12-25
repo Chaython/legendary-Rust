@@ -635,7 +635,6 @@ pub(crate) fn aes_gcm_decrypt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
     #[test]
     fn guid_str_and_num() {

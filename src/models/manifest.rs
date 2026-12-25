@@ -1421,7 +1421,6 @@ fn zlib_decompress(input: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn fstring_ascii_round_trip() {
