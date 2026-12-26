@@ -134,15 +134,15 @@ pub fn query_registry_entries(_prefix: Option<&str>) -> HashMap<String, Vec<Stri
             map.get(EOS_OVERLAY_VALUE)
                 .and_then(|v| v.as_deref())
                 .map(|s| {
-                    let mut p = s.trim_matches('"').trim().to_string();
+                    let p = s.trim_matches('"').trim().to_string();
                     if p.starts_with("C:") {
                         PathBuf::from(&prefix)
                             .join("drive_c")
                             .join(&p[3..])
                             .to_string_lossy()
                             .to_string()
-                    } else if p.starts_with("Z:") {
-                        p[2..].to_string()
+                    } else if let Some(rest) = p.strip_prefix("Z:") {
+                        rest.to_string()
                     } else {
                         p
                     }
@@ -328,7 +328,7 @@ pub fn remove_registry_entries(prefix: Option<&str>) {
             return;
         }
 
-        if entries.get("overlay_path").and_then(|v| v.first()).map_or(false, |p| !p.is_empty()) {
+        if entries.get("overlay_path").and_then(|v| v.first()).is_some_and(|p| !p.is_empty()) {
             let input = std::fs::read_to_string(&use_reg_file).unwrap_or_default();
             let filtered: Vec<String> = input
                 .lines()

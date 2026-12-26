@@ -5093,7 +5093,7 @@ fn is_writeable(path: &str) -> bool {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = metadata.permissions().mode();
-            return mode & 0o200 != 0; // owner write bit
+            mode & 0o200 != 0 // owner write bit
         }
         #[cfg(windows)]
         {
